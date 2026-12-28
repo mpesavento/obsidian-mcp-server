@@ -232,3 +232,106 @@ describe("compileGlobs", () => {
     expect(compileGlobs("")("10-identity/mike.md")).toBe(false);
   });
 });
+
+describe("rewriteLinks with non-markdown files", () => {
+  const ASSETS = [
+    ...BASE,
+    "assets/img/logo.png",
+    "assets/docs/spec.pdf",
+    "notes/foo.v2.md",
+  ];
+  const IMG = "assets/img/logo.png";
+
+  it("resolves asset links by exact file name, and note links with dots via .md", () => {
+    expect(resolveLink("logo.png", "notes/source.md", ASSETS)).toEqual({
+      status: "ok",
+      path: IMG,
+    });
+    expect(resolveLink("assets/img/logo.png", "notes/source.md", ASSETS)).toEqual({
+      status: "ok",
+      path: IMG,
+    });
+    expect(resolveLink("../assets/img/logo.png", "notes/source.md", ASSETS)).toEqual({
+      status: "ok",
+      path: IMG,
+    });
+    expect(resolveLink("foo.v2", "notes/source.md", ASSETS)).toEqual({
+      status: "ok",
+      path: "notes/foo.v2.md",
+    });
+    // [[logo]] means logo.md, never logo.png
+    expect(resolveLink("logo", "notes/source.md", ASSETS)).toEqual({ status: "none" });
+  });
+
+  it("rewrites embeds, wikilinks and markdown image links to a moved asset", () => {
+    const text = [
+      "bare ![[logo.png]] | sized ![[logo.png|200]]",
+      "path ![[assets/img/logo.png]] | rel [[../assets/img/logo.png|logo]]",
+      "md ![alt](../assets/img/logo.png) | root [x](assets/img/logo.png)",
+      "pdf [[spec.pdf]]",
+      "`![[assets/img/logo.png]]` in code",
+    ].join("\n");
+    const r = run(text, { from: IMG, to: "brand/logo.png", paths: ASSETS });
+    expect(r.text).toContain("bare ![[logo.png]]"); // folder-only move: bare still valid
+    expect(r.text).toContain("sized ![[logo.png|200]]");
+    expect(r.text).toContain("path ![[brand/logo.png]]");
+    expect(r.text).toContain("rel [[../brand/logo.png|logo]]");
+    expect(r.text).toContain("md ![alt](../brand/logo.png)");
+    expect(r.text).toContain("root [x](brand/logo.png)");
+    expect(r.text).toContain("pdf [[spec.pdf]]");
+    expect(r.text).toContain("`![[assets/img/logo.png]]` in code");
+    expect(r.count).toBe(4);
+  });
+
+  it("renames bare asset links and never appends .md", () => {
+    const r = run("![[logo.png]] ![](../assets/img/logo.png)", {
+      from: IMG,
+      to: "assets/img/mark.png",
+      paths: ASSETS,
+    });
+    expect(r.text).toBe("![[mark.png]] ![](../assets/img/mark.png)");
+  });
+
+  it("keeps percent-encoding in markdown links to assets", () => {
+    const paths = [...BASE, "assets/my logo.png"];
+    const r = run("![x](../assets/my%20logo.png)", {
+      from: "assets/my logo.png",
+      to: "brand/my logo.png",
+      paths,
+    });
+    expect(r.text).toBe("![x](../brand/my%20logo.png)");
+  });
+
+  it("reports ambiguous asset names and leaves them", () => {
+    const paths = [...ASSETS, "other/logo.png"];
+    const r = run("![[logo.png]]", { from: IMG, to: "brand/logo.png", paths });
+    expect(r.text).toBe("![[logo.png]]");
+    expect(r.ambiguous).toBe(1);
+  });
+
+  it("follows bare markdown links (Obsidian shortest-path form)", () => {
+    const r1 = run("![](logo.png)", { from: IMG, to: "brand/logo.png", paths: ASSETS });
+    expect(r1.text).toBe("![](logo.png)"); // still unique by name
+    expect(r1.matched).toBe(1);
+    const r2 = run("![](logo.png)", { from: IMG, to: "brand/mark.png", paths: ASSETS });
+    expect(r2.text).toBe("![](mark.png)");
+  });
+
+  it("does not let a non-md file clash with a note's bare name", () => {
+    const paths = [...BASE, "LICENSE"];
+    const r = run("[[old-name]]", { from: OLD, to: "35-playbooks/LICENSE.md", paths });
+    expect(r.text).toBe("[[LICENSE]]");
+  });
+
+  it("adjusts a moved note's own relative embeds of assets", () => {
+    const r = run("![[../assets/img/logo.png]] ![](../assets/img/logo.png)", {
+      from: "notes/source.md",
+      to: "deep/er/source.md",
+      source: "notes/source.md",
+      paths: ASSETS,
+    });
+    expect(r.text).toBe(
+      "![[../../assets/img/logo.png]] ![](../../assets/img/logo.png)"
+    );
+  });
+});

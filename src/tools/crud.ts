@@ -225,9 +225,9 @@ export function registerCrudTools(server: McpServer): void {
   server.registerTool(
     "vault_move",
     {
-      title: "Move Note",
+      title: "Move File",
       description:
-        "Move or rename a note within the vault. Creates destination directories if needed and refuses to overwrite an existing note. By default, links to the note in other notes (wikilinks, embeds, markdown links; alias/#heading/^block kept) are rewritten, so nothing dangles. Notes in protected zones (LINK_REWRITE_SKIP, default: identity, daily notes, decisions.md, agent-comms) are never edited; they are listed in protected_skipped. Ambiguous links (several notes share the name) are listed, not guessed. Use dry_run to preview.",
+        "Move or rename any file within the vault: notes and attachments (images, SVGs, PDFs, any binary), byte-for-byte; contents are never read. A path without an extension means a note (.md). The extension must stay the same; directories and symlinks are refused. Creates destination directories if needed and refuses to overwrite an existing file. By default, links to the file in notes (wikilinks, embeds like ![[logo.png]], markdown links and images; alias/#heading/^block/|size kept) are rewritten, so nothing dangles. Mentions an attachment outside a recognized link (HTML src, plain frontmatter values) are listed in warnings, not edited. Files in protected paths (MOVE_PROTECTED_PATHS) cannot be moved in or out (PROTECTED_PATH). Notes in protected paths or LINK_REWRITE_SKIP are never edited; they are listed in protected_skipped. Ambiguous links (several notes share the name) are listed, not guessed. Use dry_run to preview.",
       inputSchema: {
         from_path: z
           .string()
@@ -238,7 +238,7 @@ export function registerCrudTools(server: McpServer): void {
         update_links: z
           .boolean()
           .default(true)
-          .describe("Rewrite links in other notes that point at the moved note"),
+          .describe("Rewrite links in notes that point at the moved file"),
         dry_run: z
           .boolean()
           .default(false)

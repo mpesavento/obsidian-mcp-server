@@ -5,10 +5,13 @@ import matter from "gray-matter";
 import yaml from "js-yaml";
 import { glob } from "glob";
 import { getConfig } from "./config.js";
-import { rewriteLinks, compileGlobs, type RewriteContext } from "./links.js";
+import { rewriteLinks, compileGlobs, maskCode, type RewriteContext } from "./links.js";
 
 // Directories excluded from all operations
 const EXCLUDED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
+
+/** Case-insensitive: on APFS ".OBSIDIAN" is the same folder as ".obsidian". */
+const isExcludedPart = (part: string) => EXCLUDED_DIRS.has(part.toLowerCase());
 
 /**
  * Frontmatter is parsed and written with the YAML JSON schema, so timestamps
@@ -82,9 +85,9 @@ export function resolveVaultPath(relativePath: string): string {
  * Validate that a path is allowed (correct extension, not in excluded dirs).
  */
 function validateFilePath(relativePath: string): void {
-  const parts = relativePath.split(path.sep);
+  const parts = relativePath.split(/[\\/]/);
   for (const part of parts) {
-    if (EXCLUDED_DIRS.has(part)) {
+    if (isExcludedPart(part)) {
       throw new VaultError(
         `Access to "${part}" directory is not allowed`,
         "EXCLUDED_DIR"
@@ -97,6 +100,88 @@ function validateFilePath(relativePath: string): void {
     throw new VaultError(
       `File extension "${ext}" is not allowed (only ${[...ALLOWED_EXTENSIONS].join(", ")})`,
       "INVALID_EXTENSION"
+    );
+  }
+}
+
+/**
+ * Path check for moves. Moving is a filesystem operation, so any file type is
+ * allowed; the .md-only rule applies to reading and editing content, not to
+ * moving it. Excluded directories and any hidden (dot) file or folder are
+ * refused: dot-paths hold app config and are invisible to every listing.
+ */
+function validateMovePath(relativePath: string): void {
+  for (const part of relativePath.split(/[\\/]/)) {
+    if (isExcludedPart(part) || (part.startsWith(".") && part !== "." && part !== "..")) {
+      throw new VaultError(
+        `Moving into or out of "${part}" is not allowed (excluded or hidden)`,
+        "EXCLUDED_DIR"
+      );
+    }
+  }
+}
+
+const isMd = (p: string) => /\.md$/i.test(p);
+
+/** The name a wikilink uses for a file: notes without .md, attachments with their extension. */
+const linkName = (p: string) =>
+  isMd(p) ? path.posix.basename(p, path.posix.extname(p)) : path.posix.basename(p);
+
+/**
+ * Rename without ever replacing a file that appeared at the destination after
+ * our checks: hard-link then unlink (link fails with EEXIST). A case-only
+ * rename (same inode) and filesystems without hard links use plain rename.
+ */
+async function moveNoClobber(fullFrom: string, fullTo: string, toPath: string) {
+  const [a, b] = await Promise.all([lstatOrNull(fullFrom), lstatOrNull(fullTo)]);
+  if (a && b && a.ino === b.ino && a.dev === b.dev) {
+    await fs.rename(fullFrom, fullTo);
+    return;
+  }
+  try {
+    await fs.link(fullFrom, fullTo);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      throw new VaultError(`Destination already exists: ${toPath}`, "ALREADY_EXISTS");
+    }
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+      await fs.rename(fullFrom, fullTo);
+      return;
+    }
+    throw err;
+  }
+  await fs.unlink(fullFrom);
+}
+
+/** lstat that returns null for a missing path (a dangling symlink counts as present). */
+async function lstatOrNull(fullPath: string) {
+  try {
+    return await fs.lstat(fullPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Throw PATH_TRAVERSAL unless the real path of `fullPath`'s nearest existing
+ * ancestor (or itself) is inside the vault's real path. Catches symlinked
+ * folders that lead out of the vault, which resolveVaultPath() cannot see.
+ */
+async function assertRealInsideVault(fullPath: string, relativePath: string) {
+  const vaultReal = await fs.realpath(path.resolve(getConfig().VAULT_PATH));
+  let p = fullPath;
+  while (!(await lstatOrNull(p))) {
+    const up = path.dirname(p);
+    if (up === p) break;
+    p = up;
+  }
+  const real = await fs.realpath(p);
+  if (real !== vaultReal && !real.startsWith(vaultReal + path.sep)) {
+    throw new VaultError(
+      `Path traversal detected: "${relativePath}" resolves outside vault`,
+      "PATH_TRAVERSAL"
     );
   }
 }
@@ -353,7 +438,7 @@ export interface MoveResult {
   dryRun: boolean;
   /** Notes whose links were rewritten (or would be, in a dry run). */
   rewritten: MoveLinkReport[];
-  /** Notes in protected zones (LINK_REWRITE_SKIP) that still link to the old path. Left unchanged. */
+  /** Notes in protected paths (MOVE_PROTECTED_PATHS, LINK_REWRITE_SKIP) that still link to the old path. Left unchanged. */
   protectedSkipped: MoveLinkReport[];
   /** Notes with ambiguous links that might have meant the moved note. Left unchanged. */
   ambiguous: MoveLinkReport[];
@@ -362,14 +447,20 @@ export interface MoveResult {
 }
 
 /**
- * Move/rename a note within the vault and keep links to it valid.
+ * Move/rename a file (a note or any attachment) within the vault and keep
+ * links to it valid. The file is renamed in place, so its bytes are never
+ * read or changed. A path without an extension means a note (.md). The
+ * extension cannot change (x.png -> y.png is fine, x.png -> x.jpg is not),
+ * and only regular files move: directories and symlinks are refused.
  *
  * Unless updateLinks is false, wikilinks, embeds and markdown links in other
  * notes that point at the moved note are rewritten (alias, #heading and ^block
  * suffixes are preserved; links in code are left alone). Edits are made on the
  * raw text, so the frontmatter of rewritten notes is not re-serialized and
  * their modified/last_modified_by fields are not touched. Notes matching
- * LINK_REWRITE_SKIP are never edited; they are reported in protectedSkipped.
+ * MOVE_PROTECTED_PATHS or LINK_REWRITE_SKIP are never edited; they are
+ * reported in protectedSkipped. A source or destination matching
+ * MOVE_PROTECTED_PATHS is refused (PROTECTED_PATH).
  * Ambiguous links (several notes share the name) are reported, not guessed at.
  *
  * Refuses to overwrite an existing note. With dryRun, nothing is changed.
@@ -380,17 +471,48 @@ export async function moveNote(
   options: MoveOptions = {}
 ): Promise<MoveResult> {
   fromPath = ensureMdExtension(fromPath);
-  toPath = ensureMdExtension(toPath);
-  validateFilePath(fromPath);
-  validateFilePath(toPath);
+  const fromIsNote = isMd(fromPath);
+  if (fromIsNote) toPath = ensureMdExtension(toPath);
+  validateMovePath(fromPath);
+  validateMovePath(toPath);
+  const fromExt = path.extname(fromPath).toLowerCase();
+  if (path.extname(toPath).toLowerCase() !== fromExt) {
+    throw new VaultError(
+      `A move cannot change the file extension ("${path.extname(fromPath)}" to "${path.extname(toPath) || "none"}")`,
+      "INVALID_EXTENSION"
+    );
+  }
 
   const fullFrom = resolveVaultPath(fromPath);
   const fullTo = resolveVaultPath(toPath);
   const updateLinks = options.updateLinks ?? true;
   const dryRun = options.dryRun ?? false;
+  const kind = fromIsNote ? "Note" : "File";
 
-  if (!(await fileExists(fullFrom))) {
-    throw new VaultError(`Note not found: ${fromPath}`, "NOT_FOUND");
+  const cfg = getConfig();
+  const moveProtected = compileGlobs(cfg.MOVE_PROTECTED_PATHS);
+  for (const [label, p] of [["source", fromPath], ["destination", toPath]] as const) {
+    const posixP = path.posix.normalize(toPosix(p)).replace(/^\/+/, "");
+    if (moveProtected(posixP)) {
+      throw new VaultError(
+        `The ${label} "${p}" is in a protected path (MOVE_PROTECTED_PATHS); files there cannot be moved in or out`,
+        "PROTECTED_PATH"
+      );
+    }
+  }
+
+  await assertRealInsideVault(path.dirname(fullFrom), fromPath);
+  await assertRealInsideVault(fullTo, toPath);
+
+  const fromStat = await lstatOrNull(fullFrom);
+  if (!fromStat) {
+    throw new VaultError(`${kind} not found: ${fromPath}`, "NOT_FOUND");
+  }
+  if (!fromStat.isFile()) {
+    throw new VaultError(
+      `Only regular files can be moved (${fromStat.isSymbolicLink() ? "symlink" : fromStat.isDirectory() ? "directory" : "special file"}): ${fromPath}`,
+      "NOT_A_FILE"
+    );
   }
   if (fullFrom === fullTo) {
     throw new VaultError(
@@ -398,7 +520,11 @@ export async function moveNote(
       "ALREADY_EXISTS"
     );
   }
-  if (await fileExists(fullTo)) {
+  const toStat = await lstatOrNull(fullTo);
+  if (toStat && (toStat.isSymbolicLink() || !(await fileExists(fullTo)))) {
+    throw new VaultError(`Destination already exists: ${toPath}`, "ALREADY_EXISTS");
+  }
+  if (toStat) {
     // A case-only rename on a case-insensitive filesystem points at the same
     // file and is fine; anything else would silently overwrite another note.
     const [a, b] = await Promise.all([fs.stat(fullFrom), fs.stat(fullTo)]);
@@ -422,7 +548,7 @@ export async function moveNote(
     errors: [],
   };
 
-  const from = toPosix(fromPath);
+  let from = toPosix(fromPath);
   const to = toPosix(toPath);
   let oldPaths: string[] = [];
   let newPaths: string[] = [];
@@ -437,14 +563,22 @@ export async function moveNote(
   const toEdit: string[] = [];
 
   if (updateLinks) {
-    oldPaths = await listNotePaths();
+    // Resolve links against every file (notes and attachments); scan and
+    // edit only notes.
+    oldPaths = await listAllPaths();
+    // Use the on-disk case: "ASSETS/LOGO.png" names assets/logo.png on APFS,
+    // and links resolve against the listed spelling.
+    const sameFile = oldPaths.filter((p) => p.toLowerCase() === from.toLowerCase());
+    if (sameFile.length === 1) from = sameFile[0];
     newPaths = oldPaths.map((p) => (p === from ? to : p));
+    const notePaths = oldPaths.filter(isMd);
 
-    const newBase = path.posix.basename(to, ".md");
+    const newBase = linkName(to);
     const clashes = oldPaths.filter(
       (p) =>
         p !== from &&
-        path.posix.basename(p, ".md").toLowerCase() === newBase.toLowerCase()
+        isMd(p) === fromIsNote &&
+        linkName(p).toLowerCase() === newBase.toLowerCase()
     );
     if (clashes.length > 0) {
       result.warnings.push(
@@ -453,10 +587,15 @@ export async function moveNote(
       );
     }
 
-    const isProtected = compileGlobs(getConfig().LINK_REWRITE_SKIP);
-    const needle = path.posix.basename(from, ".md").toLowerCase();
+    const skip = compileGlobs(cfg.LINK_REWRITE_SKIP);
+    const isProtected = (p: string) => moveProtected(p) || skip(p);
+    const needle = linkName(from).toLowerCase();
+    const needleEnc = needle.replace(/ /g, "%20");
+    const fileName = path.posix.basename(from).toLowerCase();
+    const fileNameEnc = fileName.replace(/ /g, "%20");
+    const mentions: string[] = [];
 
-    await mapLimit(oldPaths, 32, async (p) => {
+    await mapLimit(notePaths, 32, async (p) => {
       let raw: string;
       try {
         raw = await fs.readFile(resolveVaultPath(p), "utf-8");
@@ -466,10 +605,24 @@ export async function moveNote(
       }
       // The moved note is always processed (its own relative links may need
       // adjusting); others only if they mention the old name at all.
-      if (p !== from && !raw.toLowerCase().includes(needle)) return;
+      const lowered = raw.toLowerCase();
+      if (p !== from && !lowered.includes(needle) && !lowered.includes(needleEnc)) {
+        return;
+      }
 
       const r = rewriteLinks(raw, ctxFor(p));
       if (r.ambiguous > 0) result.ambiguous.push({ path: p, count: r.ambiguous });
+      // An attachment named outside any link we understand (HTML src=,
+      // a plain frontmatter value): report it, since it will now dangle.
+      if (!fromIsNote && r.ambiguous === 0) {
+        // Code spans and blocks are text, not references: skip them.
+        const prose = maskCode(raw).toLowerCase();
+        const occurrences = (n: string) => prose.split(n).length - 1;
+        const named =
+          occurrences(fileName) +
+          (fileNameEnc !== fileName ? occurrences(fileNameEnc) : 0);
+        if (named > r.matched) mentions.push(p);
+      }
       if (r.count === 0) return;
       if (p !== from && isProtected(p)) {
         result.protectedSkipped.push({ path: p, count: r.count });
@@ -484,6 +637,13 @@ export async function moveNote(
     result.rewritten.sort(byPath);
     result.protectedSkipped.sort(byPath);
     result.ambiguous.sort(byPath);
+    if (mentions.length > 0) {
+      mentions.sort();
+      result.warnings.push(
+        `${mentions.length} note(s) mention "${path.posix.basename(from)}" outside a link vault_move can rewrite ` +
+          `(e.g. HTML src or a plain frontmatter value); check them by hand: ${mentions.slice(0, 10).join(", ")}`
+      );
+    }
     result.warnings.sort();
   }
 
@@ -491,7 +651,8 @@ export async function moveNote(
 
   // Create destination directory if needed, then move.
   await fs.mkdir(path.dirname(fullTo), { recursive: true });
-  await fs.rename(fullFrom, fullTo);
+  await assertRealInsideVault(path.dirname(fullTo), toPath);
+  await moveNoClobber(fullFrom, fullTo, toPath);
 
   // Rewrite links. Each note is re-read and re-processed right before writing,
   // so edits made by another agent since the scan are not overwritten.
@@ -691,11 +852,13 @@ function errorMessage(err: unknown): string {
 }
 
 /** Vault-relative POSIX paths of every note, sorted. */
-async function listNotePaths(): Promise<string[]> {
+/** Every regular file in the vault (notes and attachments), vault-relative POSIX paths. */
+async function listAllPaths(): Promise<string[]> {
   const vaultRoot = path.resolve(getConfig().VAULT_PATH);
-  const matches = await glob("**/*.md", {
+  const matches = await glob("**/*", {
     cwd: vaultRoot,
     dot: false,
+    nodir: true,
     ignore: [...EXCLUDED_DIRS].map((d) => `**/${d}/**`),
   });
   return matches.map(toPosix).sort();
@@ -751,7 +914,9 @@ export type VaultErrorCode =
   | "ALREADY_EXISTS"
   | "PATCH_NOT_FOUND"
   | "PATCH_AMBIGUOUS"
-  | "CONTENT_TOO_LARGE";
+  | "CONTENT_TOO_LARGE"
+  | "NOT_A_FILE"
+  | "PROTECTED_PATH";
 
 export class VaultError extends Error {
   code: VaultErrorCode;

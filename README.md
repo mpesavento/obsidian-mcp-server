@@ -11,7 +11,7 @@ MCP server providing read/write access to an Obsidian vault. Supports both local
 | `vault_write` | Create or overwrite a note (auto-manages timestamps and attribution in frontmatter; keeps an existing note's frontmatter if you pass none) |
 | `vault_append` | Append content to a note with separator (ideal for log entries) |
 | `vault_delete` | Soft-delete to `.trash/` |
-| `vault_move` | Move or rename a note, rewriting links to it in other notes ([details](#moving-notes-and-links)) |
+| `vault_move` | Move or rename any file (note or attachment), rewriting links to it in notes ([details](#moving-notes-and-links)) |
 
 ### Search & Discovery
 | Tool | Description |
@@ -35,12 +35,21 @@ MCP server providing read/write access to an Obsidian vault. Supports both local
 
 ### Moving notes and links
 
-`vault_move` keeps the vault's links valid. Unless you pass `update_links: false`, it rewrites links in
-other notes that point at the moved note:
+`vault_move` moves any regular file in the vault: notes and attachments (images, SVGs, PDFs, other binaries).
+The file is renamed in place, so its bytes are never read or changed. A path without an extension means a note
+(`.md`); the extension cannot change (`a.png` to `b.png` is fine, `a.png` to `a.jpg` is refused with
+`INVALID_EXTENSION`). Directories and symlinks are refused (`NOT_A_FILE`), as is any destination whose real path
+leaves the vault (`PATH_TRAVERSAL`) and any hidden or excluded file or folder, in any letter case (`EXCLUDED_DIR`).
+The move never replaces a file that appears at the destination mid-move (hard link, then unlink). Reading and editing stay `.md`-only.
+
+It keeps the vault's links valid. Unless you pass `update_links: false`, it rewrites links in
+notes that point at the moved file:
 
 - wikilinks and embeds: `[[note]]`, `[[folder/note]]`, `[[../note]]`, `![[note]]`, with `#heading`, `#^block`,
   `|alias` and the escaped pipe used in tables (`\|`) preserved
-- markdown links to notes: `[text](folder/note.md#heading)`
+- markdown links to notes: `[text](folder/note.md#heading)`, including Obsidian's bare shortest-path form `[text](note.md)`
+- the same forms for attachments: `![[logo.png]]`, `![[logo.png|200]]`, `[[spec.pdf]]`, `![alt](../assets/logo.png)`.
+  A link with a non-md extension means that exact file (falling back to a note, so `[[v1.2]]` still finds `v1.2.md`)
 - links inside code blocks and inline code are left alone
 
 A bare `[[name]]` keeps working after a folder-only move and is renamed when the file name changes. Where a bare
@@ -50,11 +59,12 @@ Edits are made on the raw text, so the frontmatter of rewritten notes is not re-
 and their `modified` / `last_modified_by` are not touched.
 
 Not rewritten, but reported in the result:
-- notes matching `LINK_REWRITE_SKIP` (default: `10-identity/**`, `60-daily/**`, `**/decisions.md`,
-  `00-meta/agent-comms/**`) are listed under `protected_skipped`
-- links whose bare name is shared by several notes are listed under `ambiguous`
+- notes matching `MOVE_PROTECTED_PATHS` or `LINK_REWRITE_SKIP` are listed under `protected_skipped`
+- links whose bare name is shared by several files are listed under `ambiguous`
+- notes that mention a moved attachment's file name outside a recognized link (HTML `src`, a plain frontmatter
+  value) are listed in `warnings`
 
-`vault_move` never overwrites an existing note (`ALREADY_EXISTS`), and `dry_run: true` returns the plan without
+`vault_move` never overwrites an existing file (`ALREADY_EXISTS`), and `dry_run: true` returns the plan without
 changing anything. Resolution is case-insensitive, like Obsidian's. Not handled: links to headings that were
 renamed, markdown links whose path contains spaces or `<>`, and links written in HTML.
 
@@ -119,7 +129,8 @@ claude mcp add obsidian-vault \
 | `PORT` | No | `3100` | HTTP server port |
 | `AGENT_NAME_DEFAULT` | No | `claude` | Default agent name for frontmatter attribution |
 | `SERVER_URL` | No | `http://localhost:PORT` | Public URL (for OAuth metadata endpoints) |
-| `LINK_REWRITE_SKIP` | No | `10-identity/**,60-daily/**,**/decisions.md,00-meta/agent-comms/**` | Comma-separated globs (`*`, `**`) of notes `vault_move` must not edit when rewriting links; they are reported instead. Empty string protects nothing |
+| `MOVE_PROTECTED_PATHS` | No | (empty) | Comma-separated, vault-relative globs (`*`, `**`, case-insensitive). `vault_move` refuses to move a file into or out of a matching path (`PROTECTED_PATH`) and never rewrites links inside matching notes. Use it for folders an agent must not reorganize (e.g. `private/**,journal/**,**/decisions.md`) |
+| `LINK_REWRITE_SKIP` | No | (empty) | Same glob syntax. `vault_move` never rewrites links inside matching notes (reported under `protected_skipped`), but files there can still be moved |
 
 ## Deployment
 
