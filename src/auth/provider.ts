@@ -12,6 +12,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import {
   InvalidTokenError,
   InvalidClientMetadataError,
+  InvalidGrantError,
   ServerError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { ConsentGate } from "./consent.js";
@@ -224,6 +225,10 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
           "client_id" | "client_id_issued_at"
         >
       ) => {
+        if (typeof clientData.client_name === "string") {
+          // Strip control characters so a name can't forge extra alert lines.
+          clientData = { ...clientData, client_name: clientData.client_name.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 100) };
+        }
         const uris = (clientData.redirect_uris ?? []).map(String);
         const bad = uris.filter((u) => !this.redirectAllowed(u));
         if (uris.length === 0 || bad.length > 0) {
@@ -257,11 +262,18 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
     };
   }
 
-  /** Drop the oldest clients (and their tokens) once over the cap. */
+  /**
+   * Drop clients (and their tokens) once over the cap: never-connected
+   * registrations first, oldest first, so anonymous registrations can't push
+   * out a client that is actually connected.
+   */
   private evictOverflow(): void {
     if (this.clients.size <= this.maxClients) return;
+    const connected = new Set([...this.refreshTokens.values()].map((rt) => rt.clientId));
     const byAge = [...this.clients.values()].sort(
-      (a, b) => (a.client_id_issued_at ?? 0) - (b.client_id_issued_at ?? 0)
+      (a, b) =>
+        Number(connected.has(a.client_id)) - Number(connected.has(b.client_id)) ||
+        (a.client_id_issued_at ?? 0) - (b.client_id_issued_at ?? 0)
     );
     for (const c of byAge.slice(0, this.clients.size - this.maxClients)) {
       this.clients.delete(c.client_id);
@@ -302,12 +314,12 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
   }
 
   async challengeForAuthorizationCode(
-    _client: OAuthClientInformationFull,
+    client: OAuthClientInformationFull,
     authorizationCode: string
   ): Promise<string> {
     const stored = this.codes.get(authorizationCode);
-    if (!stored) {
-      throw new Error("Invalid authorization code");
+    if (!stored || stored.clientId !== client.client_id) {
+      throw new InvalidGrantError("Invalid authorization code");
     }
     return stored.challenge;
   }
@@ -316,12 +328,15 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
     client: OAuthClientInformationFull,
     authorizationCode: string,
     _codeVerifier?: string,
-    _redirectUri?: string,
+    redirectUri?: string,
     _resource?: URL
   ): Promise<OAuthTokens> {
     const stored = this.codes.get(authorizationCode);
-    if (!stored) {
-      throw new Error("Invalid authorization code");
+    if (!stored || stored.clientId !== client.client_id) {
+      throw new InvalidGrantError("Invalid authorization code");
+    }
+    if (redirectUri !== undefined && redirectUri !== stored.redirectUri) {
+      throw new InvalidGrantError("redirect_uri does not match the authorization request");
     }
 
     // Consume the code (one-time use)

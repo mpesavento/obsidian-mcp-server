@@ -151,11 +151,13 @@ export class ConsentGate {
     status = 200
   ): void {
     const name = esc(client.client_name ?? "Unnamed client");
-    const dest = esc(new URL(params.redirectUri).origin);
+    const origin = new URL(params.redirectUri).origin;
+    const dest = esc(origin === "null" ? params.redirectUri : origin);
     const scopes = esc((params.scopes ?? []).join(" ") || "default");
     const label = this.opts.labelFor?.(client) ?? null;
     const recognition = label
-      ? `<p class="ok">Recognized app: <b>${esc(label)}</b></p>`
+      ? `<p class="ok">Recognized app: <b>${esc(label)}</b></p>
+<p class="meta">This means the request came through ${esc(label)}, not that it is your account. Anyone can point a ${esc(label)} connector at this server, so only approve a connection you just started.</p>`
       : `<div class="warn"><b>Unrecognized app.</b> Only approve if you just started this connection yourself.<br>
 It will receive a token and return to:<br><code>${esc(params.redirectUri)}</code></div>`;
     this.sendPage(

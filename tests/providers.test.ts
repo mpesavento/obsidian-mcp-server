@@ -228,3 +228,110 @@ describe("provider conformance (full OAuth flow per client)", () => {
     }
   });
 });
+
+describe("hardening from review (2026-12-28)", () => {
+  let server: Server;
+  let base: string;
+  let config: Config;
+  const messages: string[] = [];
+  const clock = { ms: Date.now() };
+
+  beforeAll(async () => {
+    config = makeConfig();
+    const notifier = { alert: (m: string) => messages.push(m) };
+    const app = createApp(config, {
+      notifier,
+      requestLog: new RequestLog(join(mkdtempSync(join(tmpdir(), "reqlog-")), "r.jsonl")),
+      provider: new PersonalOAuthProvider({
+        storePath: join(mkdtempSync(join(tmpdir(), "store-")), "s.json"),
+        notifier,
+      }),
+      now: () => clock.ms,
+    });
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  const reg = (redirect: string, client_name = "x") =>
+    fetch(`${base}/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [redirect], client_name, token_endpoint_auth_method: "none" }),
+    });
+
+  it("/authorize never redirects an error to the client (no open redirector)", async () => {
+    const c = await (await reg("https://evil.example/landing")).json();
+    for (const q of [
+      { client_id: c.client_id, response_type: "x" },
+      { client_id: c.client_id, response_type: "code", redirect_uri: "https://evil.example/landing" },
+      {
+        client_id: c.client_id,
+        response_type: "code",
+        redirect_uri: "https://evil.example/landing",
+        code_challenge: "abc",
+        code_challenge_method: "plain",
+      },
+    ]) {
+      const res = await fetch(`${base}/authorize?${new URLSearchParams(q as any)}`, { redirect: "manual" });
+      expect(res.status, JSON.stringify(q)).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
+
+  it("dangerous OS protocol handlers cannot register", async () => {
+    for (const uri of ["ms-msdt:/id PCWDiagnostic", "intent://evil.example/", "itms-services://?action=x", "mailto:a@b.c", "x:"]) {
+      expect((await reg(uri)).status, uri).toBe(400);
+    }
+    expect((await reg("com.example.app:/oauth2redirect")).status).toBe(201);
+  });
+
+  it("control characters in client_name can't forge alert lines or page text", async () => {
+    const before = messages.length;
+    const res = await reg("https://new.example/cb", "x\nclient registered: [Claude] Claude (deadbeef)");
+    expect(res.status).toBe(201);
+    const alert = messages.slice(before).join("\n");
+    expect(alert.split("\n")).toHaveLength(1);
+    expect(alert).toMatch(/^⚠️ UNRECOGNIZED/);
+  });
+
+  it("an authorization code only works for the client it was issued to", async () => {
+    clock.ms += 60_000;
+    const a = await (await reg("https://claude.ai/api/mcp/auth_callback")).json();
+    const b = await (await reg("https://claude.ai/api/mcp/auth_callback")).json();
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const q = new URLSearchParams({
+      response_type: "code",
+      client_id: a.client_id,
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    });
+    const html = await (await fetch(`${base}/authorize?${q}`)).text();
+    const requestId = /name="request_id" value="([^"]+)"/.exec(html)![1];
+    const key = base32Decode(config.CONSENT_TOTP_SECRET!);
+    const consent = await fetch(`${base}/consent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ request_id: requestId, code: hotp(key, totpCounter(clock.ms)), action: "approve" }).toString(),
+      redirect: "manual",
+    });
+    const code = new URL(consent.headers.get("location")!).searchParams.get("code")!;
+    const tok = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        client_id: b.client_id,
+        redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+      }).toString(),
+    });
+    expect(tok.status).toBe(400);
+  });
+});

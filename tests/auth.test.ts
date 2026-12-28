@@ -438,3 +438,21 @@ describe("DualTokenVerifier", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("eviction protects connected clients", () => {
+  it("evicts never-connected registrations before clients holding a refresh token", async () => {
+    // Own store: the shared test store may already hold connected clients.
+    const p = new PersonalOAuthProvider({
+      maxClients: 2,
+      storePath: `${process.env.OBSIDIAN_MCP_OAUTH_STORE}.evict-${Date.now()}`,
+    });
+    const real = await p.clientsStore.registerClient!({ redirect_uris: [new URL("https://claude.ai/api/mcp/auth_callback")] });
+    real.client_id_issued_at = 1; // oldest
+    const code = p.issueAuthorizationCode(real, { codeChallenge: "c", redirectUri: "https://claude.ai/api/mcp/auth_callback" } as any);
+    await p.exchangeAuthorizationCode(real, code);
+    for (let i = 0; i < 5; i++) {
+      await p.clientsStore.registerClient!({ redirect_uris: [new URL(`https://spam${i}.example/cb`)] });
+    }
+    expect(await p.clientsStore.getClient(real.client_id)).toBeDefined();
+  });
+});

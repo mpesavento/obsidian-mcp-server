@@ -103,3 +103,14 @@ describe("parseKnownProviders", () => {
     expect(parseKnownProviders(";=x;NoPrefix=;  ")).toEqual([]);
   });
 });
+
+describe("custom schemes (review hardening)", () => {
+  it.each(["cursor://anysphere.cursor-mcp/oauth/callback", "vscode://x/y", "vscode-insiders://x/y", "com.example.app:/cb"])(
+    "accepts %s",
+    (u) => expect(isAcceptableRedirect(u)).toBe(true)
+  );
+  it.each(["ms-msdt:/id PCWDiagnostic", "intent://evil.example/", "itms-services://?action=x", "chrome://settings", "mailto:a@b.c", "tel:1", "x:", "a:b", "view-source:https://x.example"])(
+    "rejects %s",
+    (u) => expect(isAcceptableRedirect(u)).toBe(false)
+  );
+});

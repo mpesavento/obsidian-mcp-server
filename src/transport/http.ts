@@ -142,6 +142,30 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
     next();
   });
 
+  // /authorize must never redirect before consent. The SDK sends parameter
+  // errors back to the client's registered redirect URI, and with open
+  // registration anyone can register one, which would make this public host an
+  // open redirector (RFC 9700 §4.11). Show the error here instead. The only
+  // redirects back to a client happen from /consent, after a human acts.
+  app.use("/authorize", (_req, res, next) => {
+    res.redirect = ((statusOrUrl: number | string, maybeUrl?: string) => {
+      const url = typeof statusOrUrl === "string" ? statusOrUrl : maybeUrl ?? "";
+      let detail = "invalid_request";
+      try {
+        const u = new URL(url);
+        detail = [u.searchParams.get("error"), u.searchParams.get("error_description")].filter(Boolean).join(": ") || detail;
+      } catch {
+        /* keep default */
+      }
+      res
+        .status(400)
+        .type("text/plain; charset=utf-8")
+        .set("Cache-Control", "no-store")
+        .send(`Authorization request rejected (${detail}). Start the connection again from your app.`);
+    }) as typeof res.redirect;
+    next();
+  });
+
   // Install OAuth endpoints (/.well-known/*, /register, /authorize, /token, /revoke)
   app.use(
     mcpAuthRouter({

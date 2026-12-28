@@ -14,6 +14,8 @@ export interface KnownProvider {
 }
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+/** Bare (non reverse-domain) schemes of MCP clients we know. Add here, with a test row in providers.test.ts. */
+const BARE_NATIVE_SCHEMES = new Set(["cursor", "vscode", "vscode-insiders"]);
 const FORBIDDEN_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:", "blob:", "about:", "ws:", "wss:", "ftp:"]);
 
 function parse(uri: string): URL | null {
@@ -28,8 +30,11 @@ function parse(uri: string): URL | null {
  * Whether a client may register this redirect URI.
  * - https: any host, no userinfo, no fragment
  * - http: loopback only (RFC 8252 §7.3, native apps such as Claude Code)
- * - private-use custom schemes for native apps (RFC 8252 §7.1), e.g. cursor://, vscode://
- * Never javascript:, data:, file: and similar.
+ * - native-app schemes: reverse-domain private-use schemes (RFC 8252 §7.1, must
+ *   contain a dot, e.g. com.example.app:/cb) plus the few editors that ship
+ *   bare schemes (cursor:, vscode:, vscode-insiders:)
+ * Everything else is refused, including OS protocol handlers (ms-msdt:, intent:,
+ * itms-services:, mailto:, chrome: ...) and javascript:, data:, file:.
  */
 export function isAcceptableRedirect(uri: string): boolean {
   const u = parse(uri);
@@ -38,7 +43,8 @@ export function isAcceptableRedirect(uri: string): boolean {
   if (u.protocol === "https:") return u.hostname.length > 0;
   if (u.protocol === "http:") return LOOPBACK_HOSTS.includes(u.hostname);
   if (FORBIDDEN_SCHEMES.has(u.protocol)) return false;
-  return /^[a-z][a-z0-9+.-]*:$/.test(u.protocol);
+  const scheme = u.protocol.slice(0, -1);
+  return BARE_NATIVE_SCHEMES.has(scheme) || /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$/.test(scheme);
 }
 
 function httpsAt(host: string, pathPrefix: string): (u: URL) => boolean {
