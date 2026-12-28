@@ -1,28 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1b1830"/><stop offset="1" stop-color="#0d0c18"/>
-    </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5eead4"/><stop offset=".55" stop-color="#7c6cf0"/><stop offset="1" stop-color="#c084fc"/>
+    <linearGradient id="lit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5eead4"/><stop offset="1" stop-color="#8b7cf6"/>
     </linearGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <!-- obsidian shard: volcanic glass, faceted -->
-  <g stroke="#0b0a14" stroke-width="2" stroke-linejoin="round">
-    <polygon points="136,34 92,98 120,132" fill="#3a3366"/>
-    <polygon points="136,34 120,132 176,112" fill="#2a2550"/>
-    <polygon points="136,34 176,112 190,96" fill="#4a3f86"/>
-    <polygon points="92,98 70,160 120,132" fill="#221e40"/>
-    <polygon points="120,132 70,160 116,222" fill="#17142c"/>
-    <polygon points="120,132 116,222 176,112" fill="#2f2a5a"/>
-    <polygon points="176,112 116,222 168,190" fill="#1f1b3a"/>
-    <polygon points="190,96 176,112 168,190" fill="#38306c"/>
-  </g>
-  <!-- iridescent glass edge -->
-  <polyline points="92,98 136,34 190,96" fill="none" stroke="url(#sheen)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- linked-note nodes at facet vertices -->
-  <g fill="url(#sheen)">
-    <circle cx="136" cy="34" r="8"/><circle cx="120" cy="132" r="9"/><circle cx="176" cy="112" r="7"/><circle cx="70" cy="160" r="6"/>
-  </g>
+  <rect width="256" height="256" rx="56" fill="#15132a"/>
+  <!-- bold obsidian shard, three facets: lit / mid / shadow -->
+  <polygon points="140,24 72,118 124,140" fill="url(#lit)"/>
+  <polygon points="140,24 124,140 204,104" fill="#6d5fd6"/>
+  <polygon points="72,118 124,140 204,104 116,234" fill="#3d358a"/>
+  <!-- one node on the core vertex: the linked-note hint -->
+  <circle cx="124" cy="140" r="17" fill="#f5f3ff"/>
 </svg>
