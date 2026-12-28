@@ -38,11 +38,13 @@ const envSchema = z.object({
   // Security alerts go to Telegram when both are set.
   ALERT_TELEGRAM_BOT_TOKEN: z.string().optional(),
   ALERT_TELEGRAM_CHAT_ID: z.string().optional(),
-  // Comma-separated globs (vault-relative, `*` and `**`). vault_move never rewrites links inside
-  // matching notes; it reports them instead. Set to an empty string to protect nothing.
-  LINK_REWRITE_SKIP: z
-    .string()
-    .default("10-identity/**,60-daily/**,**/decisions.md,00-meta/agent-comms/**"),
+  // Comma-separated globs (vault-relative, `*` and `**`). Both default to empty: nothing is
+  // protected unless you name your own folders.
+  // vault_move refuses to move a file out of, or into, a matching path; links inside matching
+  // notes are never rewritten (they are reported instead).
+  MOVE_PROTECTED_PATHS: z.string().default(""),
+  // vault_move never rewrites links inside matching notes, but files there may still be moved.
+  LINK_REWRITE_SKIP: z.string().default(""),
 });
 
 // Export max content size for use in vault operations

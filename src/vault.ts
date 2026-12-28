@@ -438,7 +438,7 @@ export interface MoveResult {
   dryRun: boolean;
   /** Notes whose links were rewritten (or would be, in a dry run). */
   rewritten: MoveLinkReport[];
-  /** Notes in protected zones (LINK_REWRITE_SKIP) that still link to the old path. Left unchanged. */
+  /** Notes in protected paths (MOVE_PROTECTED_PATHS, LINK_REWRITE_SKIP) that still link to the old path. Left unchanged. */
   protectedSkipped: MoveLinkReport[];
   /** Notes with ambiguous links that might have meant the moved note. Left unchanged. */
   ambiguous: MoveLinkReport[];
@@ -458,7 +458,9 @@ export interface MoveResult {
  * suffixes are preserved; links in code are left alone). Edits are made on the
  * raw text, so the frontmatter of rewritten notes is not re-serialized and
  * their modified/last_modified_by fields are not touched. Notes matching
- * LINK_REWRITE_SKIP are never edited; they are reported in protectedSkipped.
+ * MOVE_PROTECTED_PATHS or LINK_REWRITE_SKIP are never edited; they are
+ * reported in protectedSkipped. A source or destination matching
+ * MOVE_PROTECTED_PATHS is refused (PROTECTED_PATH).
  * Ambiguous links (several notes share the name) are reported, not guessed at.
  *
  * Refuses to overwrite an existing note. With dryRun, nothing is changed.
@@ -486,6 +488,18 @@ export async function moveNote(
   const updateLinks = options.updateLinks ?? true;
   const dryRun = options.dryRun ?? false;
   const kind = fromIsNote ? "Note" : "File";
+
+  const cfg = getConfig();
+  const moveProtected = compileGlobs(cfg.MOVE_PROTECTED_PATHS);
+  for (const [label, p] of [["source", fromPath], ["destination", toPath]] as const) {
+    const posixP = path.posix.normalize(toPosix(p)).replace(/^\/+/, "");
+    if (moveProtected(posixP)) {
+      throw new VaultError(
+        `The ${label} "${p}" is in a protected path (MOVE_PROTECTED_PATHS); files there cannot be moved in or out`,
+        "PROTECTED_PATH"
+      );
+    }
+  }
 
   await assertRealInsideVault(path.dirname(fullFrom), fromPath);
   await assertRealInsideVault(fullTo, toPath);
@@ -573,7 +587,8 @@ export async function moveNote(
       );
     }
 
-    const isProtected = compileGlobs(getConfig().LINK_REWRITE_SKIP);
+    const skip = compileGlobs(cfg.LINK_REWRITE_SKIP);
+    const isProtected = (p: string) => moveProtected(p) || skip(p);
     const needle = linkName(from).toLowerCase();
     const needleEnc = needle.replace(/ /g, "%20");
     const fileName = path.posix.basename(from).toLowerCase();
@@ -900,7 +915,8 @@ export type VaultErrorCode =
   | "PATCH_NOT_FOUND"
   | "PATCH_AMBIGUOUS"
   | "CONTENT_TOO_LARGE"
-  | "NOT_A_FILE";
+  | "NOT_A_FILE"
+  | "PROTECTED_PATH";
 
 export class VaultError extends Error {
   code: VaultErrorCode;

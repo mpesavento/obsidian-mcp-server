@@ -6,7 +6,9 @@ import * as os from "node:os";
 const TEST_VAULT = path.join(os.tmpdir(), `vault-move-links-${Date.now()}`);
 process.env.VAULT_PATH = TEST_VAULT;
 process.env.AGENT_NAME_DEFAULT = "test-agent";
-delete process.env.LINK_REWRITE_SKIP; // exercise the default protected zones
+// Defaults protect nothing; name folders explicitly, as a deployment would.
+process.env.MOVE_PROTECTED_PATHS = "10-identity/**,**/decisions.md";
+process.env.LINK_REWRITE_SKIP = "60-daily/**";
 
 const { moveNote, writeNote, readNote, VaultError } = await import(
   "../src/vault.js"
@@ -323,6 +325,28 @@ describe("moveNote with non-markdown files", () => {
     await moveNote("assets/logo.png", "assets/Logo.png");
     expect((await fs.readdir(path.join(TEST_VAULT, "assets")))).toContain("Logo.png");
     expect(await get("other/uses-logo.md")).toContain("![[assets/Logo.png|120]]");
+  });
+
+  it("refuses moves into or out of MOVE_PROTECTED_PATHS, in any case or spelling", async () => {
+    for (const [from, to] of [
+      ["assets/logo.png", "10-identity/logo.png"],
+      ["assets/logo.png", "10-IDENTITY/media/logo.png"],
+      ["assets/logo.png", "notes/../10-identity/logo.png"],
+      ["10-identity/mike.md", "notes/mike.md"],
+      ["notes/target.md", "20-context/x/decisions.md"],
+    ]) {
+      await expect(moveNote(from, to)).rejects.toMatchObject({ code: "PROTECTED_PATH" });
+    }
+    await expect(
+      moveNote("10-identity/mike.md", "notes/mike.md", { dryRun: true })
+    ).rejects.toMatchObject({ code: "PROTECTED_PATH" });
+    expect(await exists("10-identity/mike.md")).toBe(true);
+    expect(await exists("assets/logo.png")).toBe(true);
+  });
+
+  it("LINK_REWRITE_SKIP only skips link edits; files there can still move", async () => {
+    await moveNote("60-daily/2026-12-28.md", "90-archive/2026-12-28.md");
+    expect(await exists("90-archive/2026-12-28.md")).toBe(true);
   });
 
   it("still finds a missing file as NOT_FOUND", async () => {

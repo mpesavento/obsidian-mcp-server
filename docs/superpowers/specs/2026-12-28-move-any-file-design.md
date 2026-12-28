@@ -33,3 +33,7 @@ holds ~110 non-md files (png, svg, jpg, csv, py, ...). Approved by Mike 2026-12-
 - Markdown links resolve Obsidian's bare shortest-path form; bare names compete only within their kind (note vs attachment).
 - The final move is hard-link + unlink, so a destination created mid-scan is never clobbered.
 - Left as is: protected zones guard link edits, not moves (pre-existing); non-space percent-escapes come back decoded.
+
+## Protected paths (Mike, 2026-12-28)
+- New `MOVE_PROTECTED_PATHS` (globs, case-insensitive, default empty): `vault_move` refuses a source or destination that matches (`PROTECTED_PATH`), including in dry runs, and never rewrites links inside matching notes.
+- `LINK_REWRITE_SKIP` keeps its meaning (skip link edits only), but its default is now empty. The repo must not encode any one vault's folder structure. Deployments name their own folders in `.env`.

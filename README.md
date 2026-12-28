@@ -59,8 +59,7 @@ Edits are made on the raw text, so the frontmatter of rewritten notes is not re-
 and their `modified` / `last_modified_by` are not touched.
 
 Not rewritten, but reported in the result:
-- notes matching `LINK_REWRITE_SKIP` (default: `10-identity/**`, `60-daily/**`, `**/decisions.md`,
-  `00-meta/agent-comms/**`) are listed under `protected_skipped`
+- notes matching `MOVE_PROTECTED_PATHS` or `LINK_REWRITE_SKIP` are listed under `protected_skipped`
 - links whose bare name is shared by several files are listed under `ambiguous`
 - notes that mention a moved attachment's file name outside a recognized link (HTML `src`, a plain frontmatter
   value) are listed in `warnings`
@@ -130,7 +129,8 @@ claude mcp add obsidian-vault \
 | `PORT` | No | `3100` | HTTP server port |
 | `AGENT_NAME_DEFAULT` | No | `claude` | Default agent name for frontmatter attribution |
 | `SERVER_URL` | No | `http://localhost:PORT` | Public URL (for OAuth metadata endpoints) |
-| `LINK_REWRITE_SKIP` | No | `10-identity/**,60-daily/**,**/decisions.md,00-meta/agent-comms/**` | Comma-separated globs (`*`, `**`) of notes `vault_move` must not edit when rewriting links; they are reported instead. Empty string protects nothing |
+| `MOVE_PROTECTED_PATHS` | No | (empty) | Comma-separated, vault-relative globs (`*`, `**`, case-insensitive). `vault_move` refuses to move a file into or out of a matching path (`PROTECTED_PATH`) and never rewrites links inside matching notes. Use it for folders an agent must not reorganize (e.g. `private/**,journal/**,**/decisions.md`) |
+| `LINK_REWRITE_SKIP` | No | (empty) | Same glob syntax. `vault_move` never rewrites links inside matching notes (reported under `protected_skipped`), but files there can still be moved |
 
 ## Deployment
 
