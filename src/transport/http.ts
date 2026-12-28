@@ -8,6 +8,7 @@ import { getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/
 import { createServer } from "../server.js";
 import { getConfig, splitList, type Config } from "../config.js";
 import { PersonalOAuthProvider } from "../auth/provider.js";
+import { parseKnownProviders } from "../auth/clients.js";
 import { DualTokenVerifier } from "../auth/bearer.js";
 import { ConsentGate, CONSENT_PATH } from "../auth/consent.js";
 import { base32Decode } from "../auth/totp.js";
@@ -91,6 +92,8 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
   const oauthProvider =
     deps.provider ??
     new PersonalOAuthProvider({
+      registrationMode: config.OAUTH_REGISTRATION_MODE,
+      knownProviders: parseKnownProviders(config.OAUTH_KNOWN_PROVIDERS),
       allowedRedirectUris: splitList(config.OAUTH_ALLOWED_REDIRECT_URIS),
       allowLoopbackRedirects: config.OAUTH_ALLOW_LOOPBACK,
       maxClients: config.OAUTH_MAX_CLIENTS,
@@ -101,6 +104,7 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
     totpKey,
     notifier,
     issueCode: (client, params) => oauthProvider.issueAuthorizationCode(client, params),
+    labelFor: (client) => oauthProvider.providerLabel(client),
     now: deps.now,
   });
   oauthProvider.setConsentGate(consent);
@@ -112,6 +116,55 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
 
   // Dual verifier: accepts both OAuth tokens and static bearer token
   const verifier = new DualTokenVerifier(oauthProvider, config.AUTH_TOKEN);
+
+  // client_secret_basic (RFC 6749 §2.3.1, and RFC 7591's default when a client
+  // registers without token_endpoint_auth_method): the SDK only reads
+  // credentials from the body, so lift them out of the Basic header. Body
+  // values win if both are present. This is parsing only; the SDK still
+  // authenticates the client.
+  app.use(["/token", "/revoke"], express.urlencoded({ extended: false, limit: "16kb" }), (req, _res, next) => {
+    const h = req.headers.authorization;
+    if (req.method === "POST" && h?.startsWith("Basic ")) {
+      const decoded = Buffer.from(h.slice(6), "base64").toString("utf8");
+      const i = decoded.indexOf(":");
+      if (i > 0) {
+        try {
+          const id = decodeURIComponent(decoded.slice(0, i));
+          const secret = decodeURIComponent(decoded.slice(i + 1));
+          req.body ??= {};
+          req.body.client_id ??= id;
+          req.body.client_secret ??= secret;
+        } catch {
+          // Malformed percent-encoding: leave the body alone; the SDK rejects the client.
+        }
+      }
+    }
+    next();
+  });
+
+  // /authorize must never redirect before consent. The SDK sends parameter
+  // errors back to the client's registered redirect URI, and with open
+  // registration anyone can register one, which would make this public host an
+  // open redirector (RFC 9700 §4.11). Show the error here instead. The only
+  // redirects back to a client happen from /consent, after a human acts.
+  app.use("/authorize", (_req, res, next) => {
+    res.redirect = ((statusOrUrl: number | string, maybeUrl?: string) => {
+      const url = typeof statusOrUrl === "string" ? statusOrUrl : maybeUrl ?? "";
+      let detail = "invalid_request";
+      try {
+        const u = new URL(url);
+        detail = [u.searchParams.get("error"), u.searchParams.get("error_description")].filter(Boolean).join(": ") || detail;
+      } catch {
+        /* keep default */
+      }
+      res
+        .status(400)
+        .type("text/plain; charset=utf-8")
+        .set("Cache-Control", "no-store")
+        .send(`Authorization request rejected (${detail}). Start the connection again from your app.`);
+    }) as typeof res.redirect;
+    next();
+  });
 
   // Install OAuth endpoints (/.well-known/*, /register, /authorize, /token, /revoke)
   app.use(

@@ -504,14 +504,15 @@ Tailscale Funnel makes the server reachable at a public HTTPS URL (`https://your
 - `/.well-known/oauth-protected-resource` — resource metadata (public by design)
 - `GET /authorize` — the OAuth authorization endpoint
 
-### Consent gate (TOTP), registration allowlist, logging
+### Consent gate (TOTP), provider-agnostic registration, logging
 
 Since 2026-11 the server no longer auto-approves. **The HTTP transport refuses to start without `CONSENT_TOTP_SECRET`.**
 
 - **`/authorize`** shows a consent page. A code is issued only after the current 6-digit TOTP code from the owner's authenticator app is entered.
   - Protections: one-time use per 30 s step (no replay), 5 attempts per request, and a 15-minute lockout after 10 failures.
   - You do this once per client connection. Refresh tokens keep it connected afterwards.
-- **`/register`** accepts only redirect URIs on the allowlist (`OAUTH_ALLOWED_REDIRECT_URIS`, by default the claude.ai/claude.com callbacks) plus loopback redirects for Claude Code (`OAUTH_ALLOW_LOOPBACK`). At most `OAUTH_MAX_CLIENTS` clients are kept, and the oldest are evicted first.
+- **`/register`** (`OAUTH_REGISTRATION_MODE=open`, the default) accepts any safe redirect: `https`, loopback `http` (`OAUTH_ALLOW_LOOPBACK`), or a native-app scheme. Clients are labelled by provider (Claude, ChatGPT, local apps, Cursor, VS Code; add more with `OAUTH_KNOWN_PROVIDERS="Name=prefix|prefix;Other=prefix"`). Unknown clients get an "Unrecognized app" warning on the consent page and a ⚠️ alert. `OAUTH_REGISTRATION_MODE=allowlist` accepts only `OAUTH_ALLOWED_REDIRECT_URIS` plus loopback. At most `OAUTH_MAX_CLIENTS` clients are kept, and the oldest are evicted first.
+- **`/token`** accepts `none`, `client_secret_post` and `client_secret_basic`.
 - **CORS** allows only `CORS_ALLOWED_ORIGINS` and never reflects the Origin.
 - **Request log:** one JSON line per request (`REQUEST_LOG_PATH`) with time, method, path, status, client IP, user agent, client_id, and the JSON-RPC method, tool names and write flag. Tokens, codes and request bodies are never logged.
 - **Alerts** (`ALERT_TELEGRAM_BOT_TOKEN` + `ALERT_TELEGRAM_CHAT_ID`, otherwise stderr) fire on:

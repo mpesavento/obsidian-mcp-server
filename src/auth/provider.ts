@@ -12,9 +12,16 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import {
   InvalidTokenError,
   InvalidClientMetadataError,
+  InvalidGrantError,
   ServerError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { ConsentGate } from "./consent.js";
+import {
+  isAcceptableRedirect,
+  identifyProvider,
+  KNOWN_PROVIDERS,
+  type KnownProvider,
+} from "./clients.js";
 import type { Notifier } from "../audit/alert.js";
 import type {
   OAuthClientInformationFull,
@@ -45,7 +52,15 @@ export const DEFAULT_ALLOWED_REDIRECT_URIS = [
 export interface PersonalOAuthProviderOptions {
   /** Override the store path (falls back to OBSIDIAN_MCP_OAUTH_STORE, then ~/.config/...). */
   storePath?: string;
-  /** Exact redirect URIs a client may register. */
+  /**
+   * "open" (default): any safe redirect URI may register (see clients.ts); the TOTP
+   * consent gate is what stops strangers. "allowlist": only allowedRedirectUris
+   * (+ loopback), the pre-2026-12 behaviour.
+   */
+  registrationMode?: "open" | "allowlist";
+  /** Extra providers for labelling, checked after the built-in KNOWN_PROVIDERS. */
+  knownProviders?: KnownProvider[];
+  /** Exact redirect URIs a client may register in allowlist mode. */
   allowedRedirectUris?: string[];
   /** Also allow RFC 8252 loopback redirects (http://localhost|127.0.0.1|[::1]:<any port>), as Claude Code uses. */
   allowLoopbackRedirects?: boolean;
@@ -100,6 +115,8 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
   private readonly storePath: string;
   private readonly allowedRedirectUris: string[];
   private readonly allowLoopback: boolean;
+  private readonly registrationMode: "open" | "allowlist";
+  private readonly providers: KnownProvider[];
   private readonly maxClients: number;
   private readonly notifier?: Notifier;
   private readonly resourceUrl?: URL;
@@ -112,10 +129,26 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
       join(homedir(), ".config", "obsidian-mcp", "oauth-store.json");
     this.allowedRedirectUris = opts.allowedRedirectUris ?? DEFAULT_ALLOWED_REDIRECT_URIS;
     this.allowLoopback = opts.allowLoopbackRedirects ?? true;
+    this.registrationMode = opts.registrationMode ?? "open";
+    this.providers = [...KNOWN_PROVIDERS, ...(opts.knownProviders ?? [])];
     this.maxClients = opts.maxClients ?? 25;
     this.notifier = opts.notifier;
     this.resourceUrl = opts.resourceUrl;
     this.load();
+  }
+
+  /** The known provider this client belongs to, or null if unrecognized. */
+  providerLabel(client: Pick<OAuthClientInformationFull, "redirect_uris">): string | null {
+    return identifyProvider((client.redirect_uris ?? []).map(String), this.providers);
+  }
+
+  private redirectAllowed(uri: string): boolean {
+    if (this.registrationMode === "allowlist") {
+      return isAllowedRedirect(uri, this.allowedRedirectUris, this.allowLoopback);
+    }
+    if (!isAcceptableRedirect(uri)) return false;
+    if (!this.allowLoopback && new URL(uri).protocol === "http:") return false;
+    return true;
   }
 
   setConsentGate(gate: ConsentGate): void {
@@ -192,16 +225,20 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
           "client_id" | "client_id_issued_at"
         >
       ) => {
+        if (typeof clientData.client_name === "string") {
+          // Strip control characters so a name can't forge extra alert lines.
+          clientData = { ...clientData, client_name: clientData.client_name.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 100) };
+        }
         const uris = (clientData.redirect_uris ?? []).map(String);
-        const bad = uris.filter(
-          (u) => !isAllowedRedirect(u, this.allowedRedirectUris, this.allowLoopback)
-        );
+        const bad = uris.filter((u) => !this.redirectAllowed(u));
         if (uris.length === 0 || bad.length > 0) {
           this.notifier?.alert(
             `registration REJECTED (redirect ${bad.join(", ") || "none"}), client_name=${clientData.client_name ?? "?"}`
           );
           throw new InvalidClientMetadataError(
-            "redirect_uris must be an allowed Claude callback or a loopback address"
+            this.registrationMode === "allowlist"
+              ? "redirect_uris must be an allowed callback or a loopback address"
+              : "redirect_uris must be https, a loopback http address, or a native-app scheme"
           );
         }
         const clientId = randomUUID();
@@ -213,19 +250,30 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
         this.clients.set(clientId, full);
         this.evictOverflow();
         this.persist();
+        const label = this.providerLabel(full);
+        const summary = `${full.client_name ?? "unnamed"} (${clientId.slice(0, 8)}) → ${uris.join(", ")}`;
         this.notifier?.alert(
-          `client registered: ${full.client_name ?? "unnamed"} (${clientId.slice(0, 8)}) → ${uris.join(", ")}`
+          label
+            ? `client registered: [${label}] ${summary}`
+            : `⚠️ UNRECOGNIZED client registered: ${summary}. If you did not just add a connector, revoke it.`
         );
         return full;
       },
     };
   }
 
-  /** Drop the oldest clients (and their tokens) once over the cap. */
+  /**
+   * Drop clients (and their tokens) once over the cap: never-connected
+   * registrations first, oldest first, so anonymous registrations can't push
+   * out a client that is actually connected.
+   */
   private evictOverflow(): void {
     if (this.clients.size <= this.maxClients) return;
+    const connected = new Set([...this.refreshTokens.values()].map((rt) => rt.clientId));
     const byAge = [...this.clients.values()].sort(
-      (a, b) => (a.client_id_issued_at ?? 0) - (b.client_id_issued_at ?? 0)
+      (a, b) =>
+        Number(connected.has(a.client_id)) - Number(connected.has(b.client_id)) ||
+        (a.client_id_issued_at ?? 0) - (b.client_id_issued_at ?? 0)
     );
     for (const c of byAge.slice(0, this.clients.size - this.maxClients)) {
       this.clients.delete(c.client_id);
@@ -266,12 +314,12 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
   }
 
   async challengeForAuthorizationCode(
-    _client: OAuthClientInformationFull,
+    client: OAuthClientInformationFull,
     authorizationCode: string
   ): Promise<string> {
     const stored = this.codes.get(authorizationCode);
-    if (!stored) {
-      throw new Error("Invalid authorization code");
+    if (!stored || stored.clientId !== client.client_id) {
+      throw new InvalidGrantError("Invalid authorization code");
     }
     return stored.challenge;
   }
@@ -280,12 +328,15 @@ export class PersonalOAuthProvider implements OAuthServerProvider {
     client: OAuthClientInformationFull,
     authorizationCode: string,
     _codeVerifier?: string,
-    _redirectUri?: string,
+    redirectUri?: string,
     _resource?: URL
   ): Promise<OAuthTokens> {
     const stored = this.codes.get(authorizationCode);
-    if (!stored) {
-      throw new Error("Invalid authorization code");
+    if (!stored || stored.clientId !== client.client_id) {
+      throw new InvalidGrantError("Invalid authorization code");
+    }
+    if (redirectUri !== undefined && redirectUri !== stored.redirectUri) {
+      throw new InvalidGrantError("redirect_uri does not match the authorization request");
     }
 
     // Consume the code (one-time use)

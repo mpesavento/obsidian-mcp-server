@@ -14,7 +14,7 @@ This server gives an AI client read **and write** access to a personal Obsidian 
 |---|---|---|
 | **Consent gate** | `/authorize` renders a page. An authorization code is issued only after the current 6-digit TOTP code (RFC 6238) from the owner's authenticator app is entered. Codes are single-use per 30 s step. 5 tries per request. A 15-minute lockout after 10 failures. | `CONSENT_TOTP_SECRET` (required) |
 | **Fail closed** | The HTTP transport refuses to start without a consent secret, and the provider refuses `authorize()` without a gate. A misconfiguration means "down", never "open". | — |
-| **Registration allowlist** | Dynamic Client Registration accepts only allowlisted redirect URIs, plus RFC 8252 loopback redirects for local clients (Claude Code, Cursor, VS Code). This blocks a client that would deliver codes to an attacker-controlled site, even if the owner were tricked into approving it. | `OAUTH_ALLOWED_REDIRECT_URIS`, `OAUTH_ALLOW_LOOPBACK` |
+| **Provider-agnostic registration** | Default `open` mode: any MCP client may register with an `https` redirect, a loopback `http` redirect (RFC 8252 §7.3), or a native-app scheme such as `cursor://` (§7.1). `javascript:`, `data:`, `file:`, non-loopback `http:`, userinfo and fragments are rejected. Registration grants nothing; the TOTP consent gate is the gate. Known providers (Claude, ChatGPT, local apps, Cursor, VS Code, plus `OAUTH_KNOWN_PROVIDERS`) are **labelled** on the consent page and in alerts; anything else shows an "Unrecognized app" warning with its full redirect URI and raises a ⚠️ alert. `allowlist` mode restores the strict redirect allowlist. | `OAUTH_REGISTRATION_MODE`, `OAUTH_KNOWN_PROVIDERS`, `OAUTH_ALLOWED_REDIRECT_URIS`, `OAUTH_ALLOW_LOOPBACK` |
 | **Client cap** | At most N registered clients. The oldest are evicted together with their tokens. | `OAUTH_MAX_CLIENTS` |
 | **PKCE (S256)** | Required on every authorization-code exchange (enforced by the MCP SDK). | — |
 | **Refresh-token rotation** | Each refresh consumes the old refresh token and issues a new one. | — |
@@ -46,7 +46,7 @@ node scripts/totp-setup.mjs --check   # prints the current code, to compare with
 4. Start the service and reconnect each client once.
 
 ## Known limitations / roadmap
-- **DCR is still on** (allowlisted). The current MCP authorization spec deprecates DCR in favour of pre-registered clients or Client ID Metadata Documents. Planned: pre-register the claude.ai client (custom connector → "Use your own OAuth client") and Claude Code (`--client-id`, `--callback-port`), then turn DCR off.
+- **DCR is on and open** (TOTP-gated, provider-labelled). Residual risk: the owner being talked into approving a consent page they didn't start; the unrecognized-app warning exists for exactly that moment. The current MCP authorization spec deprecates DCR in favour of pre-registered clients or Client ID Metadata Documents. Planned: pre-register the claude.ai client (custom connector → "Use your own OAuth client") and Claude Code (`--client-id`, `--callback-port`), then turn DCR off.
 - **Tokens are stored in clear** in the OAuth store (file mode 0600). Planned: store SHA-256 hashes.
 - **One scope, `mcp:tools`**, so read and write can't be separated per client yet.
 - **TOTP can be phished** in real time. Planned: passkeys (WebAuthn) as the primary factor.
@@ -56,7 +56,8 @@ node scripts/totp-setup.mjs --check   # prints the current code, to compare with
 The tests use a temporary OAuth store and never touch the live one. The `tests/http.test.ts` suite covers:
 - deny-by-default on every MCP route
 - CORS not reflecting the Origin
-- the registration allowlist
+- registration in open and allowlist modes
+- `tests/providers.test.ts`: the full flow for each known provider's real registration shape (Claude, ChatGPT, Claude Code, Cursor, VS Code) and an unknown client, including `client_secret_post` and `client_secret_basic`. Add a row when a new client appears.
 - the full consent → code → PKCE token → MCP flow
 - TOTP replay, deny and lockout
 - the request log containing no secrets
