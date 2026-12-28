@@ -303,6 +303,13 @@ describe("moveNote with non-markdown files", () => {
     expect(r.warnings.join(" ")).not.toContain("other/bare.md");
   });
 
+  it("does not warn about file names inside code", async () => {
+    await put("other/code.md", "![[assets/logo.png]] and `logo.png` in code\n");
+    await fs.rm(path.join(TEST_VAULT, "other/html.md"));
+    const r = await moveNote("assets/logo.png", "brand/logo.png");
+    expect(r.warnings).toEqual([]);
+  });
+
   it("uses the on-disk case of from_path so links are still rewritten", async () => {
     const r = await moveNote("ASSETS/LOGO.png", "brand/logo.png");
     expect(await exists("brand/logo.png")).toBe(true);

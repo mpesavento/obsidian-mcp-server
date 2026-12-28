@@ -5,7 +5,7 @@ import matter from "gray-matter";
 import yaml from "js-yaml";
 import { glob } from "glob";
 import { getConfig } from "./config.js";
-import { rewriteLinks, compileGlobs, type RewriteContext } from "./links.js";
+import { rewriteLinks, compileGlobs, maskCode, type RewriteContext } from "./links.js";
 
 // Directories excluded from all operations
 const EXCLUDED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
@@ -600,7 +600,9 @@ export async function moveNote(
       // An attachment named outside any link we understand (HTML src=,
       // a plain frontmatter value): report it, since it will now dangle.
       if (!fromIsNote && r.ambiguous === 0) {
-        const occurrences = (n: string) => lowered.split(n).length - 1;
+        // Code spans and blocks are text, not references: skip them.
+        const prose = maskCode(raw).toLowerCase();
+        const occurrences = (n: string) => prose.split(n).length - 1;
         const named =
           occurrences(fileName) +
           (fileNameEnc !== fileName ? occurrences(fileNameEnc) : 0);
