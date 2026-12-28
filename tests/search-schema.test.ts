@@ -6,8 +6,8 @@ process.env.AGENT_NAME_DEFAULT = "test-agent";
 
 async function listSearchTool(zones: string | undefined) {
   vi.resetModules();
-  if (zones === undefined) delete process.env.SEARCH_ZONES;
-  else process.env.SEARCH_ZONES = zones;
+  // Empty string, not delete: dotenv would refill an unset var from a local .env.
+  process.env.SEARCH_ZONES = zones ?? "";
   const { createServer } = await import("../src/server.js");
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
