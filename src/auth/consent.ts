@@ -7,7 +7,7 @@ import type { Notifier } from "../audit/alert.js";
 
 /**
  * Human consent for /authorize. No authorization code is issued until the
- * person at the browser types the current TOTP code from Mike's authenticator.
+ * person at the browser types the current TOTP code from the owner's authenticator.
  * This replaces the old auto-approve, which let any internet client mint a
  * vault token.
  *

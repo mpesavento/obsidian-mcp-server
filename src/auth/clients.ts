@@ -133,7 +133,7 @@ export function identifyProvider(
     if (!u) return null;
     const p = providers.find((k) => k.match(u));
     if (!p) return null;
-    // A loopback redirect only ever returns to Mike's own machine, so it doesn't
+    // A loopback redirect only ever returns to the user's own machine, so it doesn't
     // dilute a named provider that also registers one (VS Code does this).
     if (u.protocol === "http:" && LOOPBACK_HOSTS.includes(u.hostname)) loopbackName = p.name;
     else names.add(p.name);

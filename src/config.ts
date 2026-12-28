@@ -45,6 +45,9 @@ const envSchema = z.object({
   MOVE_PROTECTED_PATHS: z.string().default(""),
   // vault_move never rewrites links inside matching notes, but files there may still be moved.
   LINK_REWRITE_SKIP: z.string().default(""),
+  // Optional named folders for vault_search's `zone` filter: "name=folder,name=folder".
+  // Empty: no zones; the generic `folder` filter always works.
+  SEARCH_ZONES: z.string().default(""),
 });
 
 // Export max content size for use in vault operations

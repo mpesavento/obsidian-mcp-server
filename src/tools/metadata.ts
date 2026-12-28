@@ -17,7 +17,7 @@ export function registerMetadataTools(server: McpServer): void {
           .record(z.unknown())
           .optional()
           .describe(
-            "Key-value pairs to merge into frontmatter (e.g. { tags: ['exobrain/decision'], type: 'decision' })"
+            "Key-value pairs to merge into frontmatter (e.g. { tags: ['project/decision'], type: 'decision' })"
           ),
       },
     },
