@@ -215,7 +215,12 @@ function newLinkpath(orig: string, ctx: RewriteContext): string | null {
   if (!orig.includes("/")) {
     // Bare name: keep it if it still resolves to exactly the moved note.
     const newBase = baseNoExt(ctx.newPath);
-    const clash = ctx.newPaths.filter((p) => lower(baseNoExt(p)) === lower(newBase));
+    // Only files of the same kind compete for a bare name: [[x]] means x.md,
+    // [[x.png]] means x.png.
+    const isNote = /\.md$/i.test(ctx.newPath);
+    const clash = ctx.newPaths.filter(
+      (p) => /\.md$/i.test(p) === isNote && lower(baseNoExt(p)) === lower(newBase)
+    );
     if (clash.length === 1) {
       const out = newBase + suffix;
       return out === orig ? null : out;
@@ -317,9 +322,16 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
     let out: string | null = null;
     if (res === ctx.oldPath) {
       matched++;
-      out = isRelative(decoded)
-        ? relativeLink(ctx.sourceNew, ctx.newPath)
-        : ctx.newPath;
+      if (isRelative(decoded)) {
+        out = relativeLink(ctx.sourceNew, ctx.newPath);
+      } else if (!decoded.includes("/")) {
+        // Bare (shortest-path) form: keep it bare while the name is unique.
+        const name = posix.basename(ctx.newPath);
+        const same = ctx.newPaths.filter((p) => lower(posix.basename(p)) === lower(name));
+        out = same.length === 1 ? name : ctx.newPath;
+      } else {
+        out = ctx.newPath;
+      }
     } else if (selfIsMoved && isRelative(decoded)) {
       out = relativeLink(ctx.sourceNew, res);
     }
@@ -358,7 +370,14 @@ function resolveMarkdownTarget(
   }
   return (
     find(target.replace(/^\/+/, "")) ??
-    find(posix.normalize(posix.join(dirOf(sourcePath), target)))
+    find(posix.normalize(posix.join(dirOf(sourcePath), target))) ??
+    // Obsidian's shortest-path form: a bare file name unique in the vault.
+    (target.includes("/")
+      ? null
+      : (() => {
+          const hit = paths.filter((p) => lower(posix.basename(p)) === lower(target));
+          return hit.length === 1 ? hit[0] : null;
+        })())
   );
 }
 

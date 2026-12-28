@@ -10,6 +10,9 @@ import { rewriteLinks, compileGlobs, type RewriteContext } from "./links.js";
 // Directories excluded from all operations
 const EXCLUDED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
 
+/** Case-insensitive: on APFS ".OBSIDIAN" is the same folder as ".obsidian". */
+const isExcludedPart = (part: string) => EXCLUDED_DIRS.has(part.toLowerCase());
+
 /**
  * Frontmatter is parsed and written with the YAML JSON schema, so timestamps
  * stay as the strings the author wrote. With gray-matter's default schema a bare
@@ -82,9 +85,9 @@ export function resolveVaultPath(relativePath: string): string {
  * Validate that a path is allowed (correct extension, not in excluded dirs).
  */
 function validateFilePath(relativePath: string): void {
-  const parts = relativePath.split(path.sep);
+  const parts = relativePath.split(/[\\/]/);
   for (const part of parts) {
-    if (EXCLUDED_DIRS.has(part)) {
+    if (isExcludedPart(part)) {
       throw new VaultError(
         `Access to "${part}" directory is not allowed`,
         "EXCLUDED_DIR"
@@ -102,15 +105,16 @@ function validateFilePath(relativePath: string): void {
 }
 
 /**
- * Path check for moves: excluded directories only. Moving is a filesystem
- * operation, so any file type is allowed; the .md-only rule applies to
- * reading and editing content, not to moving it.
+ * Path check for moves. Moving is a filesystem operation, so any file type is
+ * allowed; the .md-only rule applies to reading and editing content, not to
+ * moving it. Excluded directories and any hidden (dot) file or folder are
+ * refused: dot-paths hold app config and are invisible to every listing.
  */
 function validateMovePath(relativePath: string): void {
   for (const part of relativePath.split(/[\\/]/)) {
-    if (EXCLUDED_DIRS.has(part)) {
+    if (isExcludedPart(part) || (part.startsWith(".") && part !== "." && part !== "..")) {
       throw new VaultError(
-        `Access to "${part}" directory is not allowed`,
+        `Moving into or out of "${part}" is not allowed (excluded or hidden)`,
         "EXCLUDED_DIR"
       );
     }
@@ -122,6 +126,33 @@ const isMd = (p: string) => /\.md$/i.test(p);
 /** The name a wikilink uses for a file: notes without .md, attachments with their extension. */
 const linkName = (p: string) =>
   isMd(p) ? path.posix.basename(p, path.posix.extname(p)) : path.posix.basename(p);
+
+/**
+ * Rename without ever replacing a file that appeared at the destination after
+ * our checks: hard-link then unlink (link fails with EEXIST). A case-only
+ * rename (same inode) and filesystems without hard links use plain rename.
+ */
+async function moveNoClobber(fullFrom: string, fullTo: string, toPath: string) {
+  const [a, b] = await Promise.all([lstatOrNull(fullFrom), lstatOrNull(fullTo)]);
+  if (a && b && a.ino === b.ino && a.dev === b.dev) {
+    await fs.rename(fullFrom, fullTo);
+    return;
+  }
+  try {
+    await fs.link(fullFrom, fullTo);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      throw new VaultError(`Destination already exists: ${toPath}`, "ALREADY_EXISTS");
+    }
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+      await fs.rename(fullFrom, fullTo);
+      return;
+    }
+    throw err;
+  }
+  await fs.unlink(fullFrom);
+}
 
 /** lstat that returns null for a missing path (a dangling symlink counts as present). */
 async function lstatOrNull(fullPath: string) {
@@ -503,7 +534,7 @@ export async function moveNote(
     errors: [],
   };
 
-  const from = toPosix(fromPath);
+  let from = toPosix(fromPath);
   const to = toPosix(toPath);
   let oldPaths: string[] = [];
   let newPaths: string[] = [];
@@ -521,6 +552,10 @@ export async function moveNote(
     // Resolve links against every file (notes and attachments); scan and
     // edit only notes.
     oldPaths = await listAllPaths();
+    // Use the on-disk case: "ASSETS/LOGO.png" names assets/logo.png on APFS,
+    // and links resolve against the listed spelling.
+    const sameFile = oldPaths.filter((p) => p.toLowerCase() === from.toLowerCase());
+    if (sameFile.length === 1) from = sameFile[0];
     newPaths = oldPaths.map((p) => (p === from ? to : p));
     const notePaths = oldPaths.filter(isMd);
 
@@ -542,6 +577,7 @@ export async function moveNote(
     const needle = linkName(from).toLowerCase();
     const needleEnc = needle.replace(/ /g, "%20");
     const fileName = path.posix.basename(from).toLowerCase();
+    const fileNameEnc = fileName.replace(/ /g, "%20");
     const mentions: string[] = [];
 
     await mapLimit(notePaths, 32, async (p) => {
@@ -563,8 +599,12 @@ export async function moveNote(
       if (r.ambiguous > 0) result.ambiguous.push({ path: p, count: r.ambiguous });
       // An attachment named outside any link we understand (HTML src=,
       // a plain frontmatter value): report it, since it will now dangle.
-      if (!fromIsNote && r.matched === 0 && r.ambiguous === 0 && lowered.includes(fileName)) {
-        mentions.push(p);
+      if (!fromIsNote && r.ambiguous === 0) {
+        const occurrences = (n: string) => lowered.split(n).length - 1;
+        const named =
+          occurrences(fileName) +
+          (fileNameEnc !== fileName ? occurrences(fileNameEnc) : 0);
+        if (named > r.matched) mentions.push(p);
       }
       if (r.count === 0) return;
       if (p !== from && isProtected(p)) {
@@ -595,7 +635,7 @@ export async function moveNote(
   // Create destination directory if needed, then move.
   await fs.mkdir(path.dirname(fullTo), { recursive: true });
   await assertRealInsideVault(path.dirname(fullTo), toPath);
-  await fs.rename(fullFrom, fullTo);
+  await moveNoClobber(fullFrom, fullTo, toPath);
 
   // Rewrite links. Each note is re-read and re-processed right before writing,
   // so edits made by another agent since the scan are not overwritten.

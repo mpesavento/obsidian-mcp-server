@@ -25,3 +25,11 @@ holds ~110 non-md files (png, svg, jpg, csv, py, ...). Approved by Mike 2026-12-
 1. **Separate move validator + generalize links.ts resolution (chosen).** Small, keeps one move code path for notes and assets.
 2. A second `vault_move_file` tool. Rejected: two tools for one operation, and clients would pick the wrong one.
 3. Relax `validateFilePath` globally. Rejected: would open read/write to binaries.
+
+## Review follow-ups (same day)
+- Excluded-dir check is case-insensitive in every validator (APFS: `.OBSIDIAN` == `.obsidian`); moves also refuse any hidden (dot) segment.
+- `from_path` is mapped to its on-disk case before link resolution.
+- Mention warning fires when a note names the file more times than it has recognized links to it (catches HTML, `(<angle>)`, titled links even when other links were rewritten).
+- Markdown links resolve Obsidian's bare shortest-path form; bare names compete only within their kind (note vs attachment).
+- The final move is hard-link + unlink, so a destination created mid-scan is never clobbered.
+- Left as is: protected zones guard link edits, not moves (pre-existing); non-space percent-escapes come back decoded.

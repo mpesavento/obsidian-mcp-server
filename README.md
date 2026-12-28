@@ -39,14 +39,15 @@ MCP server providing read/write access to an Obsidian vault. Supports both local
 The file is renamed in place, so its bytes are never read or changed. A path without an extension means a note
 (`.md`); the extension cannot change (`a.png` to `b.png` is fine, `a.png` to `a.jpg` is refused with
 `INVALID_EXTENSION`). Directories and symlinks are refused (`NOT_A_FILE`), as is any destination whose real path
-leaves the vault (`PATH_TRAVERSAL`). Reading and editing stay `.md`-only.
+leaves the vault (`PATH_TRAVERSAL`) and any hidden or excluded file or folder, in any letter case (`EXCLUDED_DIR`).
+The move never replaces a file that appears at the destination mid-move (hard link, then unlink). Reading and editing stay `.md`-only.
 
 It keeps the vault's links valid. Unless you pass `update_links: false`, it rewrites links in
 notes that point at the moved file:
 
 - wikilinks and embeds: `[[note]]`, `[[folder/note]]`, `[[../note]]`, `![[note]]`, with `#heading`, `#^block`,
   `|alias` and the escaped pipe used in tables (`\|`) preserved
-- markdown links to notes: `[text](folder/note.md#heading)`
+- markdown links to notes: `[text](folder/note.md#heading)`, including Obsidian's bare shortest-path form `[text](note.md)`
 - the same forms for attachments: `![[logo.png]]`, `![[logo.png|200]]`, `[[spec.pdf]]`, `![alt](../assets/logo.png)`.
   A link with a non-md extension means that exact file (falling back to a note, so `[[v1.2]]` still finds `v1.2.md`)
 - links inside code blocks and inline code are left alone

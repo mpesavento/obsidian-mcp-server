@@ -309,6 +309,20 @@ describe("rewriteLinks with non-markdown files", () => {
     expect(r.ambiguous).toBe(1);
   });
 
+  it("follows bare markdown links (Obsidian shortest-path form)", () => {
+    const r1 = run("![](logo.png)", { from: IMG, to: "brand/logo.png", paths: ASSETS });
+    expect(r1.text).toBe("![](logo.png)"); // still unique by name
+    expect(r1.matched).toBe(1);
+    const r2 = run("![](logo.png)", { from: IMG, to: "brand/mark.png", paths: ASSETS });
+    expect(r2.text).toBe("![](mark.png)");
+  });
+
+  it("does not let a non-md file clash with a note's bare name", () => {
+    const paths = [...BASE, "LICENSE"];
+    const r = run("[[old-name]]", { from: OLD, to: "35-playbooks/LICENSE.md", paths });
+    expect(r.text).toBe("[[LICENSE]]");
+  });
+
   it("adjusts a moved note's own relative embeds of assets", () => {
     const r = run("![[../assets/img/logo.png]] ![](../assets/img/logo.png)", {
       from: "notes/source.md",

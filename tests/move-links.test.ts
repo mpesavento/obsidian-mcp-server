@@ -265,6 +265,59 @@ describe("moveNote with non-markdown files", () => {
     await fs.rm(outside, { recursive: true, force: true });
   });
 
+  it("refuses excluded and hidden folders in any letter case", async () => {
+    for (const to of [
+      ".OBSIDIAN/plugins/x/logo.png",
+      ".Trash/logo.png",
+      "a/.GIT/logo.png",
+      ".hidden/logo.png",
+      "assets/.logo.png",
+    ]) {
+      await expect(moveNote("assets/logo.png", to)).rejects.toMatchObject({
+        code: "EXCLUDED_DIR",
+      });
+    }
+    await fs.mkdir(path.join(TEST_VAULT, ".obsidian/plugins/x"), { recursive: true });
+    await fs.writeFile(path.join(TEST_VAULT, ".obsidian/plugins/x/data.json"), "{}");
+    await expect(
+      moveNote(".OBSIDIAN/plugins/x/data.json", "notes/data.json")
+    ).rejects.toMatchObject({ code: "EXCLUDED_DIR" });
+    await expect(readNote(".OBSIDIAN/x")).rejects.toMatchObject({ code: "EXCLUDED_DIR" });
+    expect(await exists("assets/logo.png")).toBe(true);
+  });
+
+  it("warns about leftover mentions even when the same note had links rewritten", async () => {
+    await put(
+      "other/mixed.md",
+      '![[assets/logo.png]] <img src="assets/logo.png"> ![](<../assets/logo.png>)\n'
+    );
+    const r = await moveNote("assets/logo.png", "brand/logo.png");
+    expect(await get("other/mixed.md")).toContain("![[brand/logo.png]]");
+    expect(r.warnings.join(" ")).toContain("other/mixed.md");
+  });
+
+  it("does not warn when every mention is a link that stays valid", async () => {
+    await put("other/bare.md", "![[logo.png]]\n");
+    await fs.rm(path.join(TEST_VAULT, "other/html.md"));
+    const r = await moveNote("assets/logo.png", "brand/logo.png");
+    expect(r.warnings.join(" ")).not.toContain("other/bare.md");
+  });
+
+  it("uses the on-disk case of from_path so links are still rewritten", async () => {
+    const r = await moveNote("ASSETS/LOGO.png", "brand/logo.png");
+    expect(await exists("brand/logo.png")).toBe(true);
+    expect(await get("other/uses-logo.md")).toContain("![[brand/logo.png|120]]");
+    expect(r.warnings.join(" ")).not.toContain("already named");
+    await moveNote("NOTES/TARGET", "notes/moved");
+    expect(await get("other/linker.md")).toContain("[[notes/moved#Section|see]]");
+  });
+
+  it("renames an asset's case only", async () => {
+    await moveNote("assets/logo.png", "assets/Logo.png");
+    expect((await fs.readdir(path.join(TEST_VAULT, "assets")))).toContain("Logo.png");
+    expect(await get("other/uses-logo.md")).toContain("![[assets/Logo.png|120]]");
+  });
+
   it("still finds a missing file as NOT_FOUND", async () => {
     await expect(
       moveNote("assets/nope.png", "assets/nope2.png")
