@@ -120,14 +120,19 @@ export function identifyProvider(
   providers: KnownProvider[] = KNOWN_PROVIDERS
 ): string | null {
   if (uris.length === 0) return null;
-  let found: string | null = null;
+  const names = new Set<string>();
+  let loopbackName: string | null = null;
   for (const uri of uris) {
     const u = parse(uri);
     if (!u) return null;
     const p = providers.find((k) => k.match(u));
     if (!p) return null;
-    if (found !== null && found !== p.name) return null;
-    found = p.name;
+    // A loopback redirect only ever returns to Mike's own machine, so it doesn't
+    // dilute a named provider that also registers one (VS Code does this).
+    if (u.protocol === "http:" && LOOPBACK_HOSTS.includes(u.hostname)) loopbackName = p.name;
+    else names.add(p.name);
   }
-  return found;
+  if (names.size === 1) return [...names][0];
+  if (names.size === 0) return loopbackName;
+  return null;
 }

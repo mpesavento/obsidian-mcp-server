@@ -70,6 +70,17 @@ describe("identifyProvider", () => {
     ).toBeNull();
   });
 
+  it("loopback entries don't dilute a named provider (VS Code registers both)", () => {
+    expect(
+      identifyProvider([
+        "https://vscode.dev/redirect",
+        "https://insiders.vscode.dev/redirect",
+        "http://127.0.0.1:33418/",
+        "http://localhost:33418/",
+      ])
+    ).toBe("VS Code");
+  });
+
   it("returns null for no redirects", () => {
     expect(identifyProvider([])).toBeNull();
   });

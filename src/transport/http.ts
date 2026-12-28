@@ -104,6 +104,7 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
     totpKey,
     notifier,
     issueCode: (client, params) => oauthProvider.issueAuthorizationCode(client, params),
+    labelFor: (client) => oauthProvider.providerLabel(client),
     now: deps.now,
   });
   oauthProvider.setConsentGate(consent);
@@ -115,6 +116,31 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
 
   // Dual verifier: accepts both OAuth tokens and static bearer token
   const verifier = new DualTokenVerifier(oauthProvider, config.AUTH_TOKEN);
+
+  // client_secret_basic (RFC 6749 §2.3.1, and RFC 7591's default when a client
+  // registers without token_endpoint_auth_method): the SDK only reads
+  // credentials from the body, so lift them out of the Basic header. Body
+  // values win if both are present. This is parsing only; the SDK still
+  // authenticates the client.
+  app.use(["/token", "/revoke"], express.urlencoded({ extended: false, limit: "16kb" }), (req, _res, next) => {
+    const h = req.headers.authorization;
+    if (req.method === "POST" && h?.startsWith("Basic ")) {
+      const decoded = Buffer.from(h.slice(6), "base64").toString("utf8");
+      const i = decoded.indexOf(":");
+      if (i > 0) {
+        try {
+          const id = decodeURIComponent(decoded.slice(0, i));
+          const secret = decodeURIComponent(decoded.slice(i + 1));
+          req.body ??= {};
+          req.body.client_id ??= id;
+          req.body.client_secret ??= secret;
+        } catch {
+          // Malformed percent-encoding: leave the body alone; the SDK rejects the client.
+        }
+      }
+    }
+    next();
+  });
 
   // Install OAuth endpoints (/.well-known/*, /register, /authorize, /token, /revoke)
   app.use(

@@ -30,6 +30,8 @@ export interface ConsentGateOptions {
   notifier: Notifier;
   /** Issues the authorization code once consent is given. */
   issueCode: (client: OAuthClientInformationFull, params: AuthorizationParams) => string;
+  /** Known-provider name for a client (e.g. "ChatGPT"), or null if unrecognized. */
+  labelFor?: (client: OAuthClientInformationFull) => string | null;
   ttlMs?: number;
   maxAttemptsPerRequest?: number;
   globalFailLimit?: number;
@@ -72,7 +74,7 @@ export class ConsentGate {
     const id = typeof req.body?.request_id === "string" ? req.body.request_id : "";
     const pending = this.pending.get(id);
     if (!pending) {
-      this.sendPage(res, 400, "<h1>Request expired</h1><p>Start the connection again from your Claude client.</p>");
+      this.sendPage(res, 400, "<h1>Request expired</h1><p>Start the connection again from your app.</p>");
       return;
     }
     const { client, params } = pending;
@@ -105,7 +107,12 @@ export class ConsentGate {
     this.lastCounter = counter;
     this.pending.delete(id);
     const code = this.opts.issueCode(client, params);
-    this.opts.notifier.alert(`consent APPROVED for ${who}`);
+    const label = this.opts.labelFor?.(client) ?? null;
+    this.opts.notifier.alert(
+      label
+        ? `consent APPROVED for [${label}] ${who}`
+        : `⚠️ consent APPROVED for UNRECOGNIZED app ${who} → ${params.redirectUri}`
+    );
     this.redirectBack(res, params, { code });
   }
 
@@ -146,11 +153,17 @@ export class ConsentGate {
     const name = esc(client.client_name ?? "Unnamed client");
     const dest = esc(new URL(params.redirectUri).origin);
     const scopes = esc((params.scopes ?? []).join(" ") || "default");
+    const label = this.opts.labelFor?.(client) ?? null;
+    const recognition = label
+      ? `<p class="ok">Recognized app: <b>${esc(label)}</b></p>`
+      : `<div class="warn"><b>Unrecognized app.</b> Only approve if you just started this connection yourself.<br>
+It will receive a token and return to:<br><code>${esc(params.redirectUri)}</code></div>`;
     this.sendPage(
       res,
       status,
       `<h1>Allow vault access?</h1>
 <p><b>${name}</b> wants access to your Obsidian vault.</p>
+${recognition}
 <p class="meta">Returns to: <code>${dest}</code><br>Scopes: <code>${scopes}</code></p>
 ${error ? `<p class="err">${esc(error)}</p>` : ""}
 <form method="post" action="${CONSENT_PATH}">
@@ -160,7 +173,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
   <button name="action" value="approve" type="submit">Allow</button>
   <button name="action" value="deny" type="submit" formnovalidate class="deny">Deny</button>
 </form>
-<p class="meta">If you didn't just connect a Claude client, press Deny.</p>`
+<p class="meta">If you didn't just connect an app to your vault, press Deny.</p>`
     );
   }
 
@@ -181,7 +194,8 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
 body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;color:#222}
 input{font-size:1.5rem;letter-spacing:.3em;width:8em;padding:.3em;display:block;margin:.4em 0 1em}
 button{font-size:1rem;padding:.5em 1.2em;margin-right:.5em}
-.deny{background:none}.err{color:#b00020}.meta{color:#666;font-size:.9em}
+.deny{background:none}.ok{color:#1b5e20}
+.warn{background:#fff3cd;border:2px solid #b26a00;padding:.6em .8em;margin:1em 0;word-break:break-all}.err{color:#b00020}.meta{color:#666;font-size:.9em}
 </style></head><body>${body}</body></html>`);
   }
 }

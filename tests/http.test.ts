@@ -197,8 +197,14 @@ describe("HTTP transport security", () => {
   });
 
   describe("registration", () => {
-    it("rejects a foreign redirect URI with 400 and alerts", async () => {
-      const res = await register(h, "https://evil.example/cb");
+    it("open mode: accepts an unknown https redirect and flags it", async () => {
+      const res = await register(h, "https://unknown-app.example/cb");
+      expect(res.status).toBe(201);
+      expect(h.notifier.messages.some((m) => m.startsWith("⚠️ UNRECOGNIZED client registered"))).toBe(true);
+    });
+
+    it("open mode: rejects a non-loopback http redirect with 400 and alerts", async () => {
+      const res = await register(h, "http://evil.example/cb");
       expect(res.status).toBe(400);
       expect(h.notifier.messages.some((m) => m.includes("registration REJECTED"))).toBe(true);
     });
