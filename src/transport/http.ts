@@ -8,6 +8,7 @@ import { getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/
 import { createServer } from "../server.js";
 import { getConfig, splitList, type Config } from "../config.js";
 import { PersonalOAuthProvider } from "../auth/provider.js";
+import { parseKnownProviders } from "../auth/clients.js";
 import { DualTokenVerifier } from "../auth/bearer.js";
 import { ConsentGate, CONSENT_PATH } from "../auth/consent.js";
 import { base32Decode } from "../auth/totp.js";
@@ -91,6 +92,8 @@ export function createApp(config: Config, deps: AppDeps = {}): express.Express {
   const oauthProvider =
     deps.provider ??
     new PersonalOAuthProvider({
+      registrationMode: config.OAUTH_REGISTRATION_MODE,
+      knownProviders: parseKnownProviders(config.OAUTH_KNOWN_PROVIDERS),
       allowedRedirectUris: splitList(config.OAUTH_ALLOWED_REDIRECT_URIS),
       allowLoopbackRedirects: config.OAUTH_ALLOW_LOOPBACK,
       maxClients: config.OAUTH_MAX_CLIENTS,

@@ -54,13 +54,59 @@ describe("PersonalOAuthProvider", () => {
       expect(retrieved!.client_id).toBe(client.client_id);
     });
 
-    it("rejects registration with a non-allowlisted redirect URI", async () => {
-      await expect(
-        provider.clientsStore.registerClient!({
-          redirect_uris: [new URL("https://evil.example/callback")],
-          client_name: "Evil",
-        })
-      ).rejects.toThrow(/redirect_uris/);
+    it("allowlist mode rejects a non-allowlisted redirect URI (ChatGPT included)", async () => {
+      const strict = new PersonalOAuthProvider({ registrationMode: "allowlist" });
+      for (const uri of ["https://evil.example/callback", "https://chatgpt.com/connector/oauth/abc"]) {
+        await expect(
+          strict.clientsStore.registerClient!({ redirect_uris: [new URL(uri)], client_name: "X" })
+        ).rejects.toThrow(/redirect_uris/);
+      }
+    });
+
+    describe("open mode (default)", () => {
+      let messages: string[];
+      let open: PersonalOAuthProvider;
+      beforeEach(() => {
+        messages = [];
+        open = new PersonalOAuthProvider({ notifier: { alert: (m) => messages.push(m) } });
+      });
+
+      it("accepts ChatGPT and labels it", async () => {
+        const c = await open.clientsStore.registerClient!({
+          redirect_uris: [new URL("https://chatgpt.com/connector/oauth/-cwjVrPzZbpc")],
+          client_name: "ChatGPT",
+        });
+        expect(open.providerLabel(c)).toBe("ChatGPT");
+        expect(messages.some((m) => m.startsWith("client registered") && m.includes("[ChatGPT]"))).toBe(true);
+      });
+
+      it("accepts an unknown https client and flags it UNRECOGNIZED", async () => {
+        const c = await open.clientsStore.registerClient!({
+          redirect_uris: [new URL("https://new-app.example/cb")],
+          client_name: "New App",
+        });
+        expect(open.providerLabel(c)).toBeNull();
+        expect(messages.some((m) => m.startsWith("⚠️ UNRECOGNIZED client registered"))).toBe(true);
+      });
+
+      it("rejects unsafe redirect schemes", async () => {
+        for (const uri of ["javascript:alert(1)", "http://evil.example/cb", "file:///etc/passwd"]) {
+          await expect(
+            open.clientsStore.registerClient!({ redirect_uris: [uri as any], client_name: "X" })
+          ).rejects.toThrow(/redirect_uris/);
+        }
+        expect(messages.filter((m) => m.includes("registration REJECTED"))).toHaveLength(3);
+      });
+
+      it("labels providers from extra knownProviders", async () => {
+        const p = new PersonalOAuthProvider({
+          knownProviders: [{ name: "Gemini", match: (u) => u.hostname === "gemini.google.com" }],
+        });
+        const c = await p.clientsStore.registerClient!({
+          redirect_uris: [new URL("https://gemini.google.com/cb")],
+        });
+        expect(p.providerLabel(c)).toBe("Gemini");
+      });
     });
 
     it("accepts loopback redirects (Claude Code)", async () => {

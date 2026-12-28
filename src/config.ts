@@ -15,7 +15,13 @@ const envSchema = z.object({
   // Base32 TOTP secret for the /authorize consent gate. REQUIRED for the HTTP
   // transport: the server refuses to start without it (fail closed).
   CONSENT_TOTP_SECRET: z.string().optional(),
-  // Comma-separated exact redirect URIs clients may register. Loopback redirects
+  // "open": any https / loopback / native-app redirect may register; the TOTP
+  // consent gate stops strangers, and known providers are labelled
+  // (src/auth/clients.ts). "allowlist": only OAUTH_ALLOWED_REDIRECT_URIS.
+  OAUTH_REGISTRATION_MODE: z.enum(["open", "allowlist"]).default("open"),
+  // Extra providers to label as recognized: "Name=prefix|prefix;Name2=prefix".
+  OAUTH_KNOWN_PROVIDERS: z.string().default(""),
+  // allowlist mode: comma-separated exact redirect URIs clients may register. Loopback redirects
   // (Claude Code) are allowed separately via OAUTH_ALLOW_LOOPBACK.
   OAUTH_ALLOWED_REDIRECT_URIS: z
     .string()
