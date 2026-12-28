@@ -153,7 +153,7 @@ RestartSec=5
 
 # The .env file in WorkingDirectory is loaded automatically by dotenv
 # Add any additional environment variables here:
-Environment=QMD_COLLECTION=exobrain
+Environment=QMD_COLLECTION=vault
 # Required if you use QMD: systemd's default PATH excludes ~/.local/bin and
 # ~/.npm-global/bin, so spawn("qmd") would ENOENT even though qmd is installed.
 # Either set PATH explicitly here, or set QMD_BIN to the absolute path of qmd.
@@ -284,7 +284,7 @@ npm install -g @tobilu/qmd
 
 ```bash
 # Create the collection (one-time)
-qmd collection add /path/to/your/vault --name exobrain --mask "**/*.md"
+qmd collection add /path/to/your/vault --name vault --mask "**/*.md"
 
 # Verify
 qmd collection list
@@ -306,7 +306,7 @@ Set the collection name via environment variable:
 
 ```bash
 # In .env or systemd service
-QMD_COLLECTION=exobrain
+QMD_COLLECTION=vault
 ```
 
 #### Verify search tools

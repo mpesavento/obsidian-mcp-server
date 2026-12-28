@@ -16,41 +16,50 @@ import {
 } from "../search/qmd.js";
 import { listFiles } from "../vault.js";
 import { getConfig } from "../config.js";
+import { parseZones, normalizeFolder, stripQmdPrefix } from "../search/zones.js";
 
-const ZONE_DESCRIPTIONS = `
-Zones filter results to specific vault areas:
-- meta: 00-meta/ (agent protocols, conventions)
-- identity: 10-identity/ (Mike's identity, values)
-- people: 15-people/ (entity files for people)
-- context: 20-context/ (projects, platforms)
-- knowledge: 30-knowledge/ (reusable knowledge artifacts)
-- playbooks: 35-playbooks/ (operational runbooks, how-to guides)
-- queues: 50-queues/ (task queues)
-- daily: 60-daily/ (daily notes)
-- introspection: 70-introspection/ (insights, patterns)
-- archive: 90-archive/ (completed/inactive items)
-`.trim();
-
-const ZONE_ENUM = ["meta", "identity", "people", "context", "knowledge", "playbooks", "queues", "daily", "introspection", "archive"] as const;
+/** Build the folder/zone part of the vault_search schema from config. */
+function searchScope() {
+  const zones = parseZones(getConfig().SEARCH_ZONES);
+  const names = Object.keys(zones);
+  const description =
+    names.length > 0
+      ? `Restrict results with 'folder' (any vault-relative folder) or 'zone' (a named folder): ${names
+          .map((n) => `${n} = ${zones[n]}/`)
+          .join(", ")}.`
+      : "Restrict results with 'folder' (any vault-relative folder).";
+  const zoneSchema: { zone?: z.ZodOptional<z.ZodEnum<[string, ...string[]]>> } =
+    names.length > 0
+      ? {
+          zone: z
+            .enum(names as [string, ...string[]])
+            .optional()
+            .describe("Named folder to restrict results to (see the tool description)"),
+        }
+      : {};
+  return { zones, description, zoneSchema };
+}
 
 export function registerSemanticTools(server: McpServer): void {
+  const scope = searchScope();
   // Unified search tool - consolidates keyword and vector search
   // Note: hybrid mode disabled until better hardware (requires local LLM inference)
   server.registerTool(
     "vault_search",
     {
       title: "Search Vault (Unified)",
-      description: `Search vault with multiple modes. 'vector' (default) = semantic similarity via embeddings, best for conceptual queries. 'keyword' = BM25 text matching, best for exact terms/names. ${ZONE_DESCRIPTIONS}`,
+      description: `Search vault with multiple modes. 'vector' (default) = semantic similarity via embeddings, best for conceptual queries. 'keyword' = BM25 text matching, best for exact terms/names. ${scope.description}`,
       inputSchema: {
         query: z.string().describe("Search query"),
         mode: z
           .enum(["keyword", "vector"])
           .default("vector")
           .describe("Search mode: 'vector' (semantic similarity, default), 'keyword' (BM25 exact matching)"),
-        zone: z
-          .enum(ZONE_ENUM)
+        folder: z
+          .string()
           .optional()
-          .describe("Filter results to a specific vault zone"),
+          .describe("Vault-relative folder to restrict results to, e.g. 'projects/alpha'"),
+        ...scope.zoneSchema,
         max_results: z
           .number()
           .int()
@@ -63,8 +72,16 @@ export function registerSemanticTools(server: McpServer): void {
           .describe("Also search file paths/names (keyword mode only). Finds files where query matches the filename even if not in content."),
       },
     },
-    async ({ query, mode, zone, max_results, search_filenames }) => {
+    async (args) => {
+      const { query, mode, max_results, search_filenames } = args;
+      const zone = (args as { zone?: string }).zone;
       try {
+        const folder = normalizeFolder(
+          args.folder ?? (zone ? scope.zones[zone] ?? "" : "")
+        );
+        if (folder.split("/").includes("..")) {
+          throw new Error(`folder must stay inside the vault: ${args.folder}`);
+        }
         if (!(await isQmdAvailable())) {
           return {
             isError: true,
@@ -82,7 +99,7 @@ export function registerSemanticTools(server: McpServer): void {
 
         switch (mode) {
           case "vector": {
-            results = await qmdVectorSearch(query, { maxResults: max_results, zone });
+            results = await qmdVectorSearch(query, { maxResults: max_results, folder });
             engine = "qmd-vector";
             
             if (results.length === 0) {
@@ -112,12 +129,12 @@ export function registerSemanticTools(server: McpServer): void {
 
           case "keyword":
           default: {
-            results = await qmdSearch(query, { maxResults: max_results, zone });
+            results = await qmdSearch(query, { maxResults: max_results, folder });
             engine = "qmd-bm25";
             
             // Also search filenames if requested
             if (search_filenames) {
-              const filenameMatches = await searchFilenames(query, zone, max_results);
+              const filenameMatches = await searchFilenames(query, folder, max_results);
               // Merge filename matches, avoiding duplicates
               const existingPaths = new Set(results.map(r => r.file));
               for (const match of filenameMatches) {
@@ -143,11 +160,12 @@ export function registerSemanticTools(server: McpServer): void {
                 {
                   query,
                   mode,
-                  zone: zone || "all",
+                  folder: folder || "all",
+                  ...(zone ? { zone } : {}),
                   engine,
                   total: results.length,
                   results: results.map((r) => ({
-                    file: r.file.replace("qmd://exobrain/", ""),
+                    file: stripQmdPrefix(r.file),
                     score: Math.round(r.score * 100) + "%",
                     title: r.title,
                     snippet: r.snippet,
@@ -262,19 +280,6 @@ export function registerSemanticTools(server: McpServer): void {
   );
 }
 
-// Zone to path prefix mapping for filename search
-const ZONE_PREFIXES: Record<string, string> = {
-  meta: "00-meta",
-  identity: "10-identity",
-  people: "15-people",
-  context: "20-context",
-  knowledge: "30-knowledge",
-  playbooks: "35-playbooks",
-  queues: "50-queues",
-  daily: "60-daily",
-  introspection: "70-introspection",
-  archive: "90-archive",
-};
 
 /**
  * Search for files where the query matches the filename/path.
@@ -282,11 +287,10 @@ const ZONE_PREFIXES: Record<string, string> = {
  */
 async function searchFilenames(
   query: string,
-  zone?: string,
+  folder: string = "",
   maxResults: number = 10
 ): Promise<Array<{ docid: string; score: number; file: string; title: string; snippet: string }>> {
-  const searchPath = zone ? ZONE_PREFIXES[zone] || "" : "";
-  const files = await listFiles(searchPath, { recursive: true });
+  const files = await listFiles(folder, { recursive: true });
   
   // Normalize query for matching
   const queryLower = query.toLowerCase();
@@ -317,7 +321,7 @@ async function searchFilenames(
       }
       
       matches.push({
-        file: `qmd://exobrain/${file.path}`,
+        file: file.path,
         score,
         title: filename.replace(".md", ""),
       });

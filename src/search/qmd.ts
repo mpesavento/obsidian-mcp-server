@@ -5,6 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { getConfig } from "../config.js";
+import { inFolder } from "./zones.js";
 
 export interface QmdSearchResult {
   docid: string;
@@ -17,22 +18,10 @@ export interface QmdSearchResult {
 export interface QmdSearchOptions {
   maxResults?: number;
   collection?: string;
-  zone?: string;
+  /** Vault-relative folder to restrict results to ("" or undefined: whole vault). */
+  folder?: string;
 }
 
-// Zone to path prefix mapping
-const ZONE_PREFIXES: Record<string, string> = {
-  meta: "00-meta",
-  identity: "10-identity",
-  people: "15-people",
-  context: "20-context",
-  knowledge: "30-knowledge",
-  playbooks: "35-playbooks",
-  queues: "50-queues",
-  daily: "60-daily",
-  introspection: "70-introspection",
-  archive: "90-archive",
-};
 
 /**
  * Resolve the qmd binary. Honors QMD_BIN if set (absolute path or name on PATH),
@@ -64,9 +53,8 @@ export async function isQmdAvailable(): Promise<boolean> {
  * Get collection name for the vault
  */
 export function getCollectionName(): string {
-  // Use "exobrain" as the default collection name
-  // This assumes the vault has been indexed with: qmd collection add <vault_path> --name exobrain
-  return process.env.QMD_COLLECTION || "exobrain";
+  // The vault must be indexed under this name: qmd collection add <vault_path> --name <name>
+  return process.env.QMD_COLLECTION || "vault";
 }
 
 /**
@@ -76,10 +64,12 @@ export async function qmdSearch(
   query: string,
   options: QmdSearchOptions = {}
 ): Promise<QmdSearchResult[]> {
-  const { maxResults = 10, collection, zone } = options;
+  const { maxResults = 10, collection, folder } = options;
+  // With a folder filter, fetch more so filtering still fills maxResults.
+  const fetchN = folder ? Math.min(maxResults * 5, 200) : maxResults;
   const collectionName = collection || getCollectionName();
 
-  const args = ["search", query, "-c", collectionName, "-n", String(maxResults), "--json"];
+  const args = ["search", query, "-c", collectionName, "-n", String(fetchN), "--json"];
 
   const output = await runQmd(args);
   
@@ -90,15 +80,8 @@ export async function qmdSearch(
   try {
     let results: QmdSearchResult[] = JSON.parse(output);
     
-    // Filter by zone if specified
-    if (zone) {
-      const prefix = ZONE_PREFIXES[zone];
-      if (prefix) {
-        results = results.filter((r) => r.file.includes(prefix));
-      }
-    }
-    
-    return results;
+    if (folder) results = results.filter((r) => inFolder(r.file, folder));
+    return results.slice(0, maxResults);
   } catch {
     // If JSON parse fails, return empty
     return [];
@@ -112,10 +95,12 @@ export async function qmdVectorSearch(
   query: string,
   options: QmdSearchOptions = {}
 ): Promise<QmdSearchResult[]> {
-  const { maxResults = 10, collection, zone } = options;
+  const { maxResults = 10, collection, folder } = options;
+  // With a folder filter, fetch more so filtering still fills maxResults.
+  const fetchN = folder ? Math.min(maxResults * 5, 200) : maxResults;
   const collectionName = collection || getCollectionName();
 
-  const args = ["vsearch", query, "-c", collectionName, "-n", String(maxResults), "--json"];
+  const args = ["vsearch", query, "-c", collectionName, "-n", String(fetchN), "--json"];
 
   const output = await runQmd(args);
   
@@ -126,15 +111,8 @@ export async function qmdVectorSearch(
   try {
     let results: QmdSearchResult[] = JSON.parse(output);
     
-    // Filter by zone if specified
-    if (zone) {
-      const prefix = ZONE_PREFIXES[zone];
-      if (prefix) {
-        results = results.filter((r) => r.file.includes(prefix));
-      }
-    }
-    
-    return results;
+    if (folder) results = results.filter((r) => inFolder(r.file, folder));
+    return results.slice(0, maxResults);
   } catch {
     return [];
   }
@@ -147,10 +125,12 @@ export async function qmdHybridQuery(
   query: string,
   options: QmdSearchOptions = {}
 ): Promise<QmdSearchResult[]> {
-  const { maxResults = 10, collection, zone } = options;
+  const { maxResults = 10, collection, folder } = options;
+  // With a folder filter, fetch more so filtering still fills maxResults.
+  const fetchN = folder ? Math.min(maxResults * 5, 200) : maxResults;
   const collectionName = collection || getCollectionName();
 
-  const args = ["query", query, "-c", collectionName, "-n", String(maxResults), "--json"];
+  const args = ["query", query, "-c", collectionName, "-n", String(fetchN), "--json"];
 
   const output = await runQmd(args);
   
@@ -161,15 +141,8 @@ export async function qmdHybridQuery(
   try {
     let results: QmdSearchResult[] = JSON.parse(output);
     
-    // Filter by zone if specified
-    if (zone) {
-      const prefix = ZONE_PREFIXES[zone];
-      if (prefix) {
-        results = results.filter((r) => r.file.includes(prefix));
-      }
-    }
-    
-    return results;
+    if (folder) results = results.filter((r) => inFolder(r.file, folder));
+    return results.slice(0, maxResults);
   } catch {
     return [];
   }

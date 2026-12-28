@@ -31,7 +31,7 @@ MCP server providing read/write access to an Obsidian vault. Supports both local
 | `vault_search_status` | Check QMD index status and embedding availability |
 | `vault_search_update` | Update the QMD index after vault changes |
 
-> **Note:** Semantic search tools require [QMD](https://github.com/tobi/qmd) to be installed (`npm i -g @tobilu/qmd`) and the vault indexed (`qmd collection add /path/to/vault --name exobrain`). See [docs/deployment.md](docs/deployment.md) for setup.
+> **Note:** Semantic search tools require [QMD](https://github.com/tobi/qmd) to be installed (`npm i -g @tobilu/qmd`) and the vault indexed (`qmd collection add /path/to/vault --name vault`). See [docs/deployment.md](docs/deployment.md) for setup.
 
 ### Moving notes and links
 
@@ -131,6 +131,8 @@ claude mcp add obsidian-vault \
 | `SERVER_URL` | No | `http://localhost:PORT` | Public URL (for OAuth metadata endpoints) |
 | `MOVE_PROTECTED_PATHS` | No | (empty) | Comma-separated, vault-relative globs (`*`, `**`, case-insensitive). `vault_move` refuses to move a file into or out of a matching path (`PROTECTED_PATH`) and never rewrites links inside matching notes. Use it for folders an agent must not reorganize (e.g. `private/**,journal/**,**/decisions.md`) |
 | `LINK_REWRITE_SKIP` | No | (empty) | Same glob syntax. `vault_move` never rewrites links inside matching notes (reported under `protected_skipped`), but files there can still be moved |
+| `QMD_COLLECTION` | No | `vault` | Name of the QMD collection the vault is indexed under (`qmd collection add <vault> --name <name>`) |
+| `SEARCH_ZONES` | No | (empty) | Optional named folders for `vault_search`'s `zone` filter, `name=folder,name=folder` (e.g. `daily=journal/daily,projects=work/projects`). The generic `folder` filter always works; with no zones the `zone` parameter is not offered |
 
 ## Deployment
 

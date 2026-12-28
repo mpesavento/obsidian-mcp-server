@@ -5,7 +5,7 @@ import type { Notifier } from "./alert.js";
 
 /**
  * One JSON line per request, for forensics. IP is a signal, not an identity:
- * Mike travels, so many addresses will be his.
+ * The owner may travel, so many addresses will be theirs.
  *
  * Never logged: tokens, auth codes, TOTP codes, query strings, request bodies.
  * Only the JSON-RPC method and tool name come from the body.
