@@ -13,6 +13,13 @@ import * as path from "node:path";
  *     (escaped pipe, used inside tables), ![[note]]
  *   - markdown links to notes: [text](folder/note.md), [text](../note.md#h)
  *     (targets without spaces or angle brackets)
+ *   - the same forms pointing at attachments (images, PDFs, any file):
+ *     ![[logo.png]], [[spec.pdf|x]], ![alt](../assets/logo.png)
+ *
+ * The path list may hold every file in the vault, not only notes. A link with
+ * a non-md extension ([[logo.png]]) means that exact file, falling back to
+ * a note of that name plus .md ([[foo.v2]] -> foo.v2.md); a link without an
+ * extension always means a note.
  *
  * Links inside fenced code blocks and inline code spans are never touched.
  * Link resolution is case-insensitive, like Obsidian's.
@@ -50,6 +57,8 @@ export interface RewriteResult {
   count: number;
   /** Links whose target is ambiguous but could have meant the moved note (left unchanged). */
   ambiguous: number;
+  /** Links that point at the moved file, whether or not they needed rewriting. */
+  matched: number;
 }
 
 // --- small path helpers ---
@@ -71,9 +80,9 @@ function isRelative(linkpath: string): boolean {
   return linkpath.startsWith("./") || linkpath.startsWith("../");
 }
 
-/** Relative path from the directory of `fromNote` to `toNoteNoExt`, with an explicit ./ when needed. */
-function relativeLink(fromNote: string, toNoteNoExt: string): string {
-  const rel = posix.relative("/" + dirOf(fromNote), "/" + toNoteNoExt);
+/** Relative path from the directory of `fromNote` to `to`, with an explicit ./ when needed. */
+function relativeLink(fromNote: string, to: string): string {
+  const rel = posix.relative("/" + dirOf(fromNote), "/" + to);
   return rel.startsWith("..") ? rel : "./" + rel;
 }
 
@@ -139,8 +148,25 @@ export function resolveLink(
   const lp = linkpath.trim();
   if (!lp || /^[a-z][a-z0-9+.-]*:/i.test(lp)) return { status: "none" };
 
-  const target = /\.md$/i.test(lp) ? lp : lp + ".md";
+  const ext = posix.extname(posix.basename(lp));
+  const targets = /^\.md$/i.test(ext)
+    ? [lp]
+    : ext
+      ? [lp, lp + ".md"]
+      : [lp + ".md"];
+  for (const target of targets) {
+    const r = resolveTarget(target, lp, sourcePath, paths);
+    if (r.status !== "none") return r;
+  }
+  return { status: "none" };
+}
 
+function resolveTarget(
+  target: string,
+  lp: string,
+  sourcePath: string,
+  paths: string[]
+): Resolution {
   const pick = (hits: string[]): Resolution =>
     hits.length === 1
       ? { status: "ok", path: hits[0] }
@@ -220,6 +246,7 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
   const masked = maskCode(text);
   const edits: Edit[] = [];
   let ambiguous = 0;
+  let matched = 0;
   const selfIsMoved = ctx.sourceOld === ctx.oldPath;
 
   // 1. Wikilinks and embeds
@@ -240,6 +267,7 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
     let replacement: string | null = null;
 
     if (res.status === "ok" && res.path === ctx.oldPath) {
+      matched++;
       replacement = newLinkpath(linkpath, ctx);
     } else if (res.status === "ambiguous") {
       if (res.candidates.includes(ctx.oldPath)) ambiguous++;
@@ -267,7 +295,11 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
     const hash = raw.indexOf("#");
     const filePart = hash === -1 ? raw : raw.slice(0, hash);
     const anchor = hash === -1 ? "" : raw.slice(hash);
-    if (!/\.md$/i.test(filePart) || /^[a-z][a-z0-9+.-]*:/i.test(filePart)) {
+    // Any file with an extension (notes and attachments); skip URLs.
+    if (
+      !posix.extname(posix.basename(filePart)) ||
+      /^[a-z][a-z0-9+.-]*:/i.test(filePart)
+    ) {
       continue;
     }
 
@@ -284,11 +316,12 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
 
     let out: string | null = null;
     if (res === ctx.oldPath) {
+      matched++;
       out = isRelative(decoded)
-        ? relativeLink(ctx.sourceNew, stripMd(ctx.newPath)) + ".md"
+        ? relativeLink(ctx.sourceNew, ctx.newPath)
         : ctx.newPath;
     } else if (selfIsMoved && isRelative(decoded)) {
-      out = relativeLink(ctx.sourceNew, stripMd(res)) + ".md";
+      out = relativeLink(ctx.sourceNew, res);
     }
     if (out === null || out === decoded) continue;
     if (encoded || out.includes(" ")) out = out.replace(/ /g, "%20");
@@ -299,14 +332,14 @@ export function rewriteLinks(text: string, ctx: RewriteContext): RewriteResult {
     });
   }
 
-  if (edits.length === 0) return { text, count: 0, ambiguous };
+  if (edits.length === 0) return { text, count: 0, ambiguous, matched };
 
   edits.sort((a, b) => b.start - a.start);
   let result = text;
   for (const e of edits) {
     result = result.slice(0, e.start) + e.replacement + result.slice(e.end);
   }
-  return { text: result, count: edits.length, ambiguous };
+  return { text: result, count: edits.length, ambiguous, matched };
 }
 
 /** Resolve a markdown-link target: relative to the linking note, else from the vault root. */

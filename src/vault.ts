@@ -102,6 +102,60 @@ function validateFilePath(relativePath: string): void {
 }
 
 /**
+ * Path check for moves: excluded directories only. Moving is a filesystem
+ * operation, so any file type is allowed; the .md-only rule applies to
+ * reading and editing content, not to moving it.
+ */
+function validateMovePath(relativePath: string): void {
+  for (const part of relativePath.split(/[\\/]/)) {
+    if (EXCLUDED_DIRS.has(part)) {
+      throw new VaultError(
+        `Access to "${part}" directory is not allowed`,
+        "EXCLUDED_DIR"
+      );
+    }
+  }
+}
+
+const isMd = (p: string) => /\.md$/i.test(p);
+
+/** The name a wikilink uses for a file: notes without .md, attachments with their extension. */
+const linkName = (p: string) =>
+  isMd(p) ? path.posix.basename(p, path.posix.extname(p)) : path.posix.basename(p);
+
+/** lstat that returns null for a missing path (a dangling symlink counts as present). */
+async function lstatOrNull(fullPath: string) {
+  try {
+    return await fs.lstat(fullPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Throw PATH_TRAVERSAL unless the real path of `fullPath`'s nearest existing
+ * ancestor (or itself) is inside the vault's real path. Catches symlinked
+ * folders that lead out of the vault, which resolveVaultPath() cannot see.
+ */
+async function assertRealInsideVault(fullPath: string, relativePath: string) {
+  const vaultReal = await fs.realpath(path.resolve(getConfig().VAULT_PATH));
+  let p = fullPath;
+  while (!(await lstatOrNull(p))) {
+    const up = path.dirname(p);
+    if (up === p) break;
+    p = up;
+  }
+  const real = await fs.realpath(p);
+  if (real !== vaultReal && !real.startsWith(vaultReal + path.sep)) {
+    throw new VaultError(
+      `Path traversal detected: "${relativePath}" resolves outside vault`,
+      "PATH_TRAVERSAL"
+    );
+  }
+}
+
+/**
  * Ensure a path has the .md extension.
  */
 function ensureMdExtension(filePath: string): string {
@@ -362,7 +416,11 @@ export interface MoveResult {
 }
 
 /**
- * Move/rename a note within the vault and keep links to it valid.
+ * Move/rename a file (a note or any attachment) within the vault and keep
+ * links to it valid. The file is renamed in place, so its bytes are never
+ * read or changed. A path without an extension means a note (.md). The
+ * extension cannot change (x.png -> y.png is fine, x.png -> x.jpg is not),
+ * and only regular files move: directories and symlinks are refused.
  *
  * Unless updateLinks is false, wikilinks, embeds and markdown links in other
  * notes that point at the moved note are rewritten (alias, #heading and ^block
@@ -380,17 +438,36 @@ export async function moveNote(
   options: MoveOptions = {}
 ): Promise<MoveResult> {
   fromPath = ensureMdExtension(fromPath);
-  toPath = ensureMdExtension(toPath);
-  validateFilePath(fromPath);
-  validateFilePath(toPath);
+  const fromIsNote = isMd(fromPath);
+  if (fromIsNote) toPath = ensureMdExtension(toPath);
+  validateMovePath(fromPath);
+  validateMovePath(toPath);
+  const fromExt = path.extname(fromPath).toLowerCase();
+  if (path.extname(toPath).toLowerCase() !== fromExt) {
+    throw new VaultError(
+      `A move cannot change the file extension ("${path.extname(fromPath)}" to "${path.extname(toPath) || "none"}")`,
+      "INVALID_EXTENSION"
+    );
+  }
 
   const fullFrom = resolveVaultPath(fromPath);
   const fullTo = resolveVaultPath(toPath);
   const updateLinks = options.updateLinks ?? true;
   const dryRun = options.dryRun ?? false;
+  const kind = fromIsNote ? "Note" : "File";
 
-  if (!(await fileExists(fullFrom))) {
-    throw new VaultError(`Note not found: ${fromPath}`, "NOT_FOUND");
+  await assertRealInsideVault(path.dirname(fullFrom), fromPath);
+  await assertRealInsideVault(fullTo, toPath);
+
+  const fromStat = await lstatOrNull(fullFrom);
+  if (!fromStat) {
+    throw new VaultError(`${kind} not found: ${fromPath}`, "NOT_FOUND");
+  }
+  if (!fromStat.isFile()) {
+    throw new VaultError(
+      `Only regular files can be moved (${fromStat.isSymbolicLink() ? "symlink" : fromStat.isDirectory() ? "directory" : "special file"}): ${fromPath}`,
+      "NOT_A_FILE"
+    );
   }
   if (fullFrom === fullTo) {
     throw new VaultError(
@@ -398,7 +475,11 @@ export async function moveNote(
       "ALREADY_EXISTS"
     );
   }
-  if (await fileExists(fullTo)) {
+  const toStat = await lstatOrNull(fullTo);
+  if (toStat && (toStat.isSymbolicLink() || !(await fileExists(fullTo)))) {
+    throw new VaultError(`Destination already exists: ${toPath}`, "ALREADY_EXISTS");
+  }
+  if (toStat) {
     // A case-only rename on a case-insensitive filesystem points at the same
     // file and is fine; anything else would silently overwrite another note.
     const [a, b] = await Promise.all([fs.stat(fullFrom), fs.stat(fullTo)]);
@@ -437,14 +518,18 @@ export async function moveNote(
   const toEdit: string[] = [];
 
   if (updateLinks) {
-    oldPaths = await listNotePaths();
+    // Resolve links against every file (notes and attachments); scan and
+    // edit only notes.
+    oldPaths = await listAllPaths();
     newPaths = oldPaths.map((p) => (p === from ? to : p));
+    const notePaths = oldPaths.filter(isMd);
 
-    const newBase = path.posix.basename(to, ".md");
+    const newBase = linkName(to);
     const clashes = oldPaths.filter(
       (p) =>
         p !== from &&
-        path.posix.basename(p, ".md").toLowerCase() === newBase.toLowerCase()
+        isMd(p) === fromIsNote &&
+        linkName(p).toLowerCase() === newBase.toLowerCase()
     );
     if (clashes.length > 0) {
       result.warnings.push(
@@ -454,9 +539,12 @@ export async function moveNote(
     }
 
     const isProtected = compileGlobs(getConfig().LINK_REWRITE_SKIP);
-    const needle = path.posix.basename(from, ".md").toLowerCase();
+    const needle = linkName(from).toLowerCase();
+    const needleEnc = needle.replace(/ /g, "%20");
+    const fileName = path.posix.basename(from).toLowerCase();
+    const mentions: string[] = [];
 
-    await mapLimit(oldPaths, 32, async (p) => {
+    await mapLimit(notePaths, 32, async (p) => {
       let raw: string;
       try {
         raw = await fs.readFile(resolveVaultPath(p), "utf-8");
@@ -466,10 +554,18 @@ export async function moveNote(
       }
       // The moved note is always processed (its own relative links may need
       // adjusting); others only if they mention the old name at all.
-      if (p !== from && !raw.toLowerCase().includes(needle)) return;
+      const lowered = raw.toLowerCase();
+      if (p !== from && !lowered.includes(needle) && !lowered.includes(needleEnc)) {
+        return;
+      }
 
       const r = rewriteLinks(raw, ctxFor(p));
       if (r.ambiguous > 0) result.ambiguous.push({ path: p, count: r.ambiguous });
+      // An attachment named outside any link we understand (HTML src=,
+      // a plain frontmatter value): report it, since it will now dangle.
+      if (!fromIsNote && r.matched === 0 && r.ambiguous === 0 && lowered.includes(fileName)) {
+        mentions.push(p);
+      }
       if (r.count === 0) return;
       if (p !== from && isProtected(p)) {
         result.protectedSkipped.push({ path: p, count: r.count });
@@ -484,6 +580,13 @@ export async function moveNote(
     result.rewritten.sort(byPath);
     result.protectedSkipped.sort(byPath);
     result.ambiguous.sort(byPath);
+    if (mentions.length > 0) {
+      mentions.sort();
+      result.warnings.push(
+        `${mentions.length} note(s) mention "${path.posix.basename(from)}" outside a link vault_move can rewrite ` +
+          `(e.g. HTML src or a plain frontmatter value); check them by hand: ${mentions.slice(0, 10).join(", ")}`
+      );
+    }
     result.warnings.sort();
   }
 
@@ -491,6 +594,7 @@ export async function moveNote(
 
   // Create destination directory if needed, then move.
   await fs.mkdir(path.dirname(fullTo), { recursive: true });
+  await assertRealInsideVault(path.dirname(fullTo), toPath);
   await fs.rename(fullFrom, fullTo);
 
   // Rewrite links. Each note is re-read and re-processed right before writing,
@@ -691,11 +795,13 @@ function errorMessage(err: unknown): string {
 }
 
 /** Vault-relative POSIX paths of every note, sorted. */
-async function listNotePaths(): Promise<string[]> {
+/** Every regular file in the vault (notes and attachments), vault-relative POSIX paths. */
+async function listAllPaths(): Promise<string[]> {
   const vaultRoot = path.resolve(getConfig().VAULT_PATH);
-  const matches = await glob("**/*.md", {
+  const matches = await glob("**/*", {
     cwd: vaultRoot,
     dot: false,
+    nodir: true,
     ignore: [...EXCLUDED_DIRS].map((d) => `**/${d}/**`),
   });
   return matches.map(toPosix).sort();
@@ -751,7 +857,8 @@ export type VaultErrorCode =
   | "ALREADY_EXISTS"
   | "PATCH_NOT_FOUND"
   | "PATCH_AMBIGUOUS"
-  | "CONTENT_TOO_LARGE";
+  | "CONTENT_TOO_LARGE"
+  | "NOT_A_FILE";
 
 export class VaultError extends Error {
   code: VaultErrorCode;

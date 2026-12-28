@@ -167,6 +167,111 @@ describe("moveNote link rewriting", () => {
   });
 });
 
+const PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x0d, 0x0a, 0x00,
+]);
+
+describe("moveNote with non-markdown files", () => {
+  beforeEach(async () => {
+    await fs.mkdir(path.join(TEST_VAULT, "assets"), { recursive: true });
+    await fs.writeFile(path.join(TEST_VAULT, "assets/logo.png"), PNG);
+    await put(
+      "other/uses-logo.md",
+      "![[logo.png]] ![[assets/logo.png|120]] ![alt](../assets/logo.png)\n"
+    );
+    await put("60-daily/2026-12-28.md", "![[assets/logo.png]]\n");
+    await put("other/html.md", '<img src="assets/logo.png">\n');
+  });
+
+  it("moves a PNG byte-for-byte, creates folders, rewrites links, skips protected", async () => {
+    const r = await moveNote("assets/logo.png", "brand/kit/logo.png");
+    expect(await exists("assets/logo.png")).toBe(false);
+    const moved = await fs.readFile(path.join(TEST_VAULT, "brand/kit/logo.png"));
+    expect(moved.equals(PNG)).toBe(true);
+
+    expect(await get("other/uses-logo.md")).toBe(
+      "![[logo.png]] ![[brand/kit/logo.png|120]] ![alt](../brand/kit/logo.png)\n"
+    );
+    expect(r.rewritten).toEqual([{ path: "other/uses-logo.md", count: 2 }]);
+    expect(await get("60-daily/2026-12-28.md")).toBe("![[assets/logo.png]]\n");
+    expect(r.protectedSkipped.map((x) => x.path)).toEqual(["60-daily/2026-12-28.md"]);
+    // A mention outside a recognized link (HTML) is warned about, not edited.
+    expect(r.warnings.join(" ")).toContain("other/html.md");
+    expect(await get("other/html.md")).toBe('<img src="assets/logo.png">\n');
+    expect(r.errors).toEqual([]);
+  });
+
+  it("renames an asset and its bare links", async () => {
+    await moveNote("assets/logo.png", "assets/mark.png");
+    expect(await get("other/uses-logo.md")).toContain("![[mark.png]]");
+  });
+
+  it("dry_run changes nothing", async () => {
+    const r = await moveNote("assets/logo.png", "brand/logo.png", { dryRun: true });
+    expect(r.rewritten.length).toBe(1);
+    expect(await exists("assets/logo.png")).toBe(true);
+    expect(await exists("brand")).toBe(false);
+    expect(await get("other/uses-logo.md")).toContain("![[assets/logo.png|120]]");
+  });
+
+  it("refuses to overwrite an existing file", async () => {
+    await fs.mkdir(path.join(TEST_VAULT, "brand"), { recursive: true });
+    await fs.writeFile(path.join(TEST_VAULT, "brand/logo.png"), "precious");
+    await expect(
+      moveNote("assets/logo.png", "brand/logo.png")
+    ).rejects.toMatchObject({ code: "ALREADY_EXISTS" });
+    expect(await get("brand/logo.png")).toBe("precious");
+  });
+
+  it("refuses to change a file's extension", async () => {
+    await expect(
+      moveNote("assets/logo.png", "assets/logo.jpg")
+    ).rejects.toMatchObject({ code: "INVALID_EXTENSION" });
+    await expect(
+      moveNote("assets/logo.png", "assets/logo")
+    ).rejects.toMatchObject({ code: "INVALID_EXTENSION" });
+    await expect(
+      moveNote("notes/target.md", "notes/target.png")
+    ).rejects.toMatchObject({ code: "INVALID_EXTENSION" });
+    // case-only extension change is fine
+    await moveNote("assets/logo.png", "assets/logo.PNG");
+    expect(await exists("assets/logo.PNG")).toBe(true);
+  });
+
+  it("refuses traversal, excluded dirs, directories and symlinks", async () => {
+    await expect(
+      moveNote("assets/logo.png", "../outside/logo.png")
+    ).rejects.toMatchObject({ code: "PATH_TRAVERSAL" });
+    await expect(
+      moveNote("assets/logo.png", ".obsidian/logo.png")
+    ).rejects.toMatchObject({ code: "EXCLUDED_DIR" });
+    await fs.mkdir(path.join(TEST_VAULT, "folder.d"), { recursive: true });
+    await expect(
+      moveNote("folder.d", "folder2.d")
+    ).rejects.toMatchObject({ code: "NOT_A_FILE" });
+    await fs.symlink("/etc/hosts", path.join(TEST_VAULT, "assets/hosts.txt"));
+    await expect(
+      moveNote("assets/hosts.txt", "assets/hosts2.txt")
+    ).rejects.toMatchObject({ code: "NOT_A_FILE" });
+  });
+
+  it("refuses a destination inside a symlinked folder that leaves the vault", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "vault-outside-"));
+    await fs.symlink(outside, path.join(TEST_VAULT, "escape"));
+    await expect(
+      moveNote("assets/logo.png", "escape/logo.png")
+    ).rejects.toMatchObject({ code: "PATH_TRAVERSAL" });
+    expect(await exists("assets/logo.png")).toBe(true);
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  it("still finds a missing file as NOT_FOUND", async () => {
+    await expect(
+      moveNote("assets/nope.png", "assets/nope2.png")
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});
+
 describe("writeNote frontmatter handling", () => {
   it("keeps existing frontmatter when none is passed", async () => {
     await writeNote("wn.md", "one", {
